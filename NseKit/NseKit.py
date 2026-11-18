@@ -865,10 +865,10 @@ class Nse:
             "User-Agent":       random.choice(_USER_AGENTS),
             "Accept":           "application/json, text/javascript, */*; q=0.01",
             "Accept-Language":  "en-US,en;q=0.9",
-            "Referer":          "https://www.nseindia.com/",
+            "Referer":          "https://www.nseindia.in/",
             "X-Requested-With": "XMLHttpRequest",
             "Connection":       "keep-alive",
-            "Origin":           "https://www.nseindia.com",
+            "Origin":           "https://www.nseindia.in",
         }
         if self.cookie_cache and self._load_cookies():
             return   # fresh cached cookies loaded — skip warm-up
@@ -958,8 +958,8 @@ class Nse:
         called unconditionally.
         """
         for url in (
-            "https://www.nseindia.com",
-            "https://www.nseindia.com/market-data/live-equity-market",
+            "https://www.nseindia.in",
+            "https://www.nseindia.in/market-data/live-equity-market",
         ):
             try:
                 self._throttle()
@@ -1344,7 +1344,7 @@ class Nse:
     def _chart_fetch(
         self,
         api_url: str,
-        home:    str = "https://www.nseindia.com/option-chain",
+        home:    str = "https://www.nseindia.in/option-chain",
     ) -> dict | None:
         """
         Warm-up cookies from *home*, then fetch the chart *api_url* as JSON.
@@ -1499,8 +1499,8 @@ class Nse:
         with *index_param* as the query value.
         """
         resp = self._live_ref_fetch(
-            "https://www.nseindia.com/market-data/most-active-contracts",
-            f"https://www.nseindia.com/api/snapshot-derivatives-equity?index={index_param}",
+            "https://www.nseindia.in/market-data/most-active-contracts",
+            f"https://www.nseindia.in/api/snapshot-derivatives-equity?index={index_param}",
         )
         try:
             df = pd.DataFrame(resp.json()["volume"]["data"])
@@ -1532,8 +1532,8 @@ class Nse:
         # redundant "or today" lines were dead code and have been removed.
         from_date, to_date = _resolve_dates(from_date, to_date, period)
 
-        ref_url = "https://www.nseindia.com/report-detail/display-bulk-and-block-deals"
-        base    = "https://www.nseindia.com/api/historicalOR/bulk-block-short-deals"
+        ref_url = "https://www.nseindia.in/report-detail/display-bulk-and-block-deals"
+        base    = "https://www.nseindia.in/api/historicalOR/bulk-block-short-deals"
         api_url = (
             f"{base}?optionType={option_type}&symbol={symbol}"
             f"&from={from_date}&to={to_date}&csv=true"
@@ -1728,7 +1728,7 @@ class Nse:
         if mode == "monthly":
             from_year, to_year = (year - 1, year) if month in (1, 2, 3) else (year, year + 1)
 
-        base_url = "https://www.nseindia.com/api/historicalOR"
+        base_url = "https://www.nseindia.in/api/historicalOR"
         api_path_map = {
             "cm": {
                 "yearly":  "cm/tbg/yearly",
@@ -1746,7 +1746,7 @@ class Nse:
         try:
             raw_data = self._retry(
                 lambda: self._warm_and_fetch(
-                    "https://www.nseindia.com/option-chain", url, timeout=10
+                    "https://www.nseindia.in/option-chain", url, timeout=10
                 ).json().get("data", [])
             )
             data_list = [item.get("data", item) for item in raw_data if item]
@@ -1795,7 +1795,7 @@ class Nse:
             to_year = from_year + 1
 
         self.rotate_user_agent()
-        ref_url = "https://www.nseindia.com/report-detail/monthly-settlement-statistics"
+        ref_url = "https://www.nseindia.in/report-detail/monthly-settlement-statistics"
 
         try:
             all_data = []
@@ -1847,12 +1847,12 @@ class Nse:
             "Others": "OTHERS", "All": "ALL",
         }
         self.rotate_user_agent()
-        ref_url = "https://www.nseindia.com/market-data/pre-open-market-cm-and-emerge-market"
+        ref_url = "https://www.nseindia.in/market-data/pre-open-market-cm-and-emerge-market"
 
         def _call():
             cat = quote(xref.get(category, "ALL"))
             api = (
-                f"https://www.nseindia.com/api/NextApi/apiClient/cmPreOpenApi"
+                f"https://www.nseindia.in/api/NextApi/apiClient/cmPreOpenApi"
                 f"?functionName=getPreOpenData&category={cat}&symbol="
             )
             return self._warm_and_fetch(ref_url, api, timeout=10).json()
@@ -1913,8 +1913,8 @@ class Nse:
         """
         try:
             raw = self._get_json(
-                "https://www.nseindia.com/market-data/live-equity-market",
-                f"https://www.nseindia.com/api/holiday-master?type={htype}"
+                "https://www.nseindia.in/market-data/live-equity-market",
+                f"https://www.nseindia.in/api/holiday-master?type={htype}"
             )
         except Exception as exc:
             self._log_error("_holidays", exc)
@@ -2085,8 +2085,8 @@ class Nse:
         >>> nse.nse_market_status("Gift Nifty")
         """
         data = self._get_json(
-            "https://www.nseindia.com/market-data/live-equity-market",
-            "https://www.nseindia.com/api/marketStatus",
+            "https://www.nseindia.in/market-data/live-equity-market",
+            "https://www.nseindia.in/api/marketStatus",
         )
         if not data:
             return None
@@ -2180,8 +2180,8 @@ class Nse:
         from rich.text import Text
 
         data = self._get_json(
-            "https://www.nseindia.com/market-data/live-equity-market",
-            "https://www.nseindia.com/api/marketStatus",
+            "https://www.nseindia.in/market-data/live-equity-market",
+            "https://www.nseindia.in/api/marketStatus",
         )
         if not data:
             return Text("Error fetching market status", style="bold red")
@@ -2297,8 +2297,8 @@ class Nse:
         >>> nse.nse_live_market_turnover()
         """
         data = self._get_json(
-            "https://www.nseindia.com/option-chain",
-            "https://www.nseindia.com/api/NextApi/apiClient"
+            "https://www.nseindia.in/option-chain",
+            "https://www.nseindia.in/api/NextApi/apiClient"
             "?functionName=getMarketTurnoverSummary",
         )
         if not data:
@@ -2365,8 +2365,8 @@ class Nse:
                                        "Subject", "Attachment"])
         try:
             resp = self._live_ref_fetch(
-                "https://www.nseindia.com/resources/exchange-communication-circulars",
-                f"https://www.nseindia.com/api/circulars?&fromDate={fd}&toDate={td}",
+                "https://www.nseindia.in/resources/exchange-communication-circulars",
+                f"https://www.nseindia.in/api/circulars?&fromDate={fd}&toDate={td}",
             )
             if resp is None:
                 return empty
@@ -2431,8 +2431,8 @@ class Nse:
 
         try:
             resp = self._live_ref_fetch(
-                "https://www.nseindia.com/resources/exchange-communication-press-releases",
-                f"https://www.nseindia.com/api/press-release-cms20?fromDate={fd}&toDate={td}",
+                "https://www.nseindia.in/resources/exchange-communication-press-releases",
+                f"https://www.nseindia.in/api/press-release-cms20?fromDate={fd}&toDate={td}",
             )
             if resp is None:
                 return empty
@@ -2490,8 +2490,8 @@ class Nse:
         >>> nse.nse_reference_rates()
         """
         data = self._get_json(
-            "https://www.nseindia.com/option-chain",
-            "https://www.nseindia.com/api/NextApi/apiClient"
+            "https://www.nseindia.in/option-chain",
+            "https://www.nseindia.in/api/NextApi/apiClient"
             "?functionName=getReferenceRates&&type=null&&flag=CUR",
         )
         if not data:
@@ -2620,10 +2620,10 @@ class Nse:
         >>> nse.nse_eom_fno_full_list("index", list_only=True)
         """
         ref_url = (
-            "https://www.nseindia.com/products-services/"
+            "https://www.nseindia.in/products-services/"
             "equity-derivatives-list-underlyings-information"
         )
-        data = self._get_json(ref_url, "https://www.nseindia.com/api/underlying-information")
+        data = self._get_json(ref_url, "https://www.nseindia.in/api/underlying-information")
         if not data:
             return None
         key = "IndexList" if mode.strip().lower() == "index" else "UnderlyingList"
@@ -2647,8 +2647,8 @@ class Nse:
         >>> nse.state_wise_registered_investors()
         """
         return self._get_json(
-            "https://www.nseindia.com/registered-investors/",
-            "https://www.nseindia.com/api/registered-investors",
+            "https://www.nseindia.in/registered-investors/",
+            "https://www.nseindia.in/api/registered-investors",
         )
 
     def list_of_indices(self):
@@ -2664,8 +2664,8 @@ class Nse:
         >>> nse.list_of_indices()
         """
         return self._get_json(
-            "https://www.nseindia.com/option-chain",
-            "https://www.nseindia.com/api/equity-master",
+            "https://www.nseindia.in/option-chain",
+            "https://www.nseindia.in/api/equity-master",
         )
 
 
@@ -2687,8 +2687,8 @@ class Nse:
         >>> nse.ipo_current()
         """
         data = self._get_json(
-            "https://www.nseindia.com/market-data/all-upcoming-issues-ipo",
-            "https://www.nseindia.com/api/ipo-current-issue",
+            "https://www.nseindia.in/market-data/all-upcoming-issues-ipo",
+            "https://www.nseindia.in/api/ipo-current-issue",
         )
         if not isinstance(data, list):
             return None
@@ -2714,8 +2714,8 @@ class Nse:
         >>> nse.ipo_preopen()
         """
         data = self._get_json(
-            "https://www.nseindia.com/market-data/new-stock-exchange-listings-today",
-            "https://www.nseindia.com/api/special-preopen-listing",
+            "https://www.nseindia.in/market-data/new-stock-exchange-listings-today",
+            "https://www.nseindia.in/api/special-preopen-listing",
         )
         if not data or "data" not in data:
             return None
@@ -2766,8 +2766,8 @@ class Nse:
         >>> nse.ipo_tracker_summary("Mainboard")
         """
         data = self._get_json(
-            "https://www.nseindia.com/ipo-tracker?type=ipo_year",
-            "https://www.nseindia.com/api/NextApi/apiClient"
+            "https://www.nseindia.in/ipo-tracker?type=ipo_year",
+            "https://www.nseindia.in/api/NextApi/apiClient"
             "?functionName=getIPOTrackerSummary",
         )
         if not isinstance(data, dict) or "data" not in data:
@@ -2939,8 +2939,8 @@ class Nse:
 
         def _call():
             resp = self._warm_and_fetch(
-                "https://www.nseindia.com/market-data/pre-open-market-fno",
-                f"https://www.nseindia.com/api/NextApi/apiClient/cmPreOpenApi"
+                "https://www.nseindia.in/market-data/pre-open-market-fno",
+                f"https://www.nseindia.in/api/NextApi/apiClient/cmPreOpenApi"
                 f"?functionName=getPreOpenDataFNO&category={xref[category]}&symbol=",
                 timeout=10
             )
@@ -3025,8 +3025,8 @@ class Nse:
         >>> nse.nse_closing_auction_session("status")           # "Open — Closing Auction Session Market Open"
         """
         data = self._get_json(
-            "https://www.nseindia.com/market-data/closing-auction-session",
-            "https://www.nseindia.com/api/NextApi/apiClient/casApi?functionName=getCASData",
+            "https://www.nseindia.in/market-data/closing-auction-session",
+            "https://www.nseindia.in/api/NextApi/apiClient/casApi?functionName=getCASData",
         )
         if not data:
             return None
@@ -3079,8 +3079,8 @@ class Nse:
         >>> nse.index_live_all_indices_data()
         """
         df = self._json_data_df(
-            "https://www.nseindia.com/market-data/index-performances",
-            "https://www.nseindia.com/api/allIndices",
+            "https://www.nseindia.in/market-data/index-performances",
+            "https://www.nseindia.in/api/allIndices",
         )
         if df is None:
             return None
@@ -3135,12 +3135,12 @@ class Nse:
             STOCK_INDEX_CATEGORIES = {"PERMITTED TO TRADE","SECURITIES IN F&O"}  # add others if needed
 
             if category.strip().upper() in STOCK_INDEX_CATEGORIES:
-                api_url = f"https://www.nseindia.com/api/equity-stockIndex?index={enc}"
+                api_url = f"https://www.nseindia.in/api/equity-stockIndex?index={enc}"
             else:
-                api_url = f"https://www.nseindia.com/api/equity-stock-indices?index={enc}"
+                api_url = f"https://www.nseindia.in/api/equity-stock-indices?index={enc}"
 
             raw = self._get_json(
-                "https://www.nseindia.com/market-data/live-equity-market",
+                "https://www.nseindia.in/market-data/live-equity-market",
                 api_url
             )
         except Exception as exc:
@@ -3209,8 +3209,8 @@ class Nse:
         >>> nse.index_live_nifty_50_returns()
         """
         df = self._json_data_df(
-            "https://www.nseindia.com/option-chain",
-            "https://www.nseindia.com/api/NextApi/apiClient/indexTrackerApi"
+            "https://www.nseindia.in/option-chain",
+            "https://www.nseindia.in/api/NextApi/apiClient/indexTrackerApi"
             "?functionName=getIndicesReturn&&index=NIFTY%2050",
         )
         if df is None:
@@ -3270,8 +3270,8 @@ class Nse:
         flag  = "0" if Mode == "First Five" else "1"
 
         df = self._json_data_df(
-            "https://www.nseindia.com/option-chain",
-            f"https://www.nseindia.com/api/NextApi/apiClient/indexTrackerApi"
+            "https://www.nseindia.in/option-chain",
+            f"https://www.nseindia.in/api/NextApi/apiClient/indexTrackerApi"
             f"?functionName=getContributionData&index={enc}{extra}&flag={flag}",
         )
         if df is None:
@@ -3350,8 +3350,8 @@ class Nse:
         enc = index.replace(" ", "%20").upper()
 
         return self._hist_index_df(
-            "https://www.nseindia.com/reports-indices-historical-index-data",
-            f"https://www.nseindia.com/api/historicalOR/indicesHistory"
+            "https://www.nseindia.in/reports-indices-historical-index-data",
+            f"https://www.nseindia.in/api/historicalOR/indicesHistory"
             f"?indexType={enc}&from={{}}&to={{}}",
             from_date, to_date,
             {
@@ -3406,8 +3406,8 @@ class Nse:
         enc = index.replace(" ", "%20").upper()
 
         df = self._hist_index_df(
-            "https://www.nseindia.com/reports-indices-yield",
-            f"https://www.nseindia.com/api/historicalOR/indicesYield"
+            "https://www.nseindia.in/reports-indices-yield",
+            f"https://www.nseindia.in/api/historicalOR/indicesYield"
             f"?indexType={enc}&from={{}}&to={{}}",
             from_date, to_date,
             {
@@ -3464,8 +3464,8 @@ class Nse:
         from_date, to_date = _resolve_dates(from_date, to_date, period)
 
         return self._hist_index_df(
-            "https://www.nseindia.com/report-detail/eq_security",
-            "https://www.nseindia.com/api/historicalOR/vixhistory?from={}&to={}",
+            "https://www.nseindia.in/report-detail/eq_security",
+            "https://www.nseindia.in/api/historicalOR/vixhistory?from={}&to={}",
             from_date, to_date,
             {
                 "EOD_TIMESTAMP":      "Date",
@@ -3508,7 +3508,7 @@ class Nse:
         """
         enc  = index.upper().replace(" ", "%20").replace("&", "%26")
         data = self._chart_fetch(
-            f"https://www.nseindia.com/api/NextApi/apiClient/indexTrackerApi"
+            f"https://www.nseindia.in/api/NextApi/apiClient/indexTrackerApi"
             f"?functionName=getIndexChart&&index={enc}&flag={timeframe}"
         )
         if not data:
@@ -3547,8 +3547,8 @@ class Nse:
 
         try:
             obj = self._get_json(
-                "https://www.nseindia.com/market-data/live-market-indices",
-                "https://www.nseindia.com/api/chart-databyindex-dynamic?index=INDIA%20VIX&type=index"
+                "https://www.nseindia.in/market-data/live-market-indices",
+                "https://www.nseindia.in/api/chart-databyindex-dynamic?index=INDIA%20VIX&type=index"
             )
         except Exception as exc:
             self._log_error("india_vix_chart", exc)
@@ -3714,8 +3714,8 @@ class Nse:
         >>> nse.cm_live_gifty_nifty()
         """
         data = self._get_json(
-            "https://www.nseindia.com/option-chain",
-            "https://www.nseindia.com/api/NextApi/apiClient"
+            "https://www.nseindia.in/option-chain",
+            "https://www.nseindia.in/api/NextApi/apiClient"
             "?functionName=getGiftNifty",
         )
         if not data or "data" not in data:
@@ -3752,8 +3752,8 @@ class Nse:
         >>> nse.cm_live_market_statistics()
         """
         data = self._get_json(
-            "https://www.nseindia.com/option-chain",
-            "https://www.nseindia.com/api/NextApi/apiClient"
+            "https://www.nseindia.in/option-chain",
+            "https://www.nseindia.in/api/NextApi/apiClient"
             "?functionName=getMarketStatistics",
         )
         if not data or "data" not in data:
@@ -3791,7 +3791,7 @@ class Nse:
         """
         Return live stocks-traded data from NSE with optional filtering.
 
-        Fetches ``https://www.nseindia.com/api/live-analysis-stocksTraded``
+        Fetches ``https://www.nseindia.in/api/live-analysis-stocksTraded``
         and returns a clean DataFrame.  All three filter parameters can be
         combined freely.
 
@@ -3851,8 +3851,8 @@ class Nse:
         """
         # ── 1. Fetch ──────────────────────────────────────────────────────────
         raw = self._get_json(
-            "https://www.nseindia.com/market-data/live-equity-market",
-            "https://www.nseindia.com/api/live-analysis-stocksTraded",
+            "https://www.nseindia.in/market-data/live-equity-market",
+            "https://www.nseindia.in/api/live-analysis-stocksTraded",
         )
         if not raw or "total" not in raw or "data" not in raw["total"]:
             return None
@@ -3983,8 +3983,8 @@ class Nse:
         """
         # ── 1. Fetch ──────────────────────────────────────────────────────────
         raw = self._get_json(
-            "https://www.nseindia.com/market-data/price-band-hitter",
-            "https://www.nseindia.com/api/live-analysis-price-band-hitter",
+            "https://www.nseindia.in/market-data/price-band-hitter",
+            "https://www.nseindia.in/api/live-analysis-price-band-hitter",
         )
         if not raw:
             return None
@@ -4089,9 +4089,9 @@ class Nse:
         """
         symbol = symbol.replace(" ", "%20").replace("&", "%26")
         self.rotate_user_agent()
-        ref_url = f"https://www.nseindia.com/get-quotes/equity?symbol={symbol}"
+        ref_url = f"https://www.nseindia.in/get-quotes/equity?symbol={symbol}"
         api_url = (
-            f"https://www.nseindia.com/api/NextApi/apiClient/GetQuoteApi"
+            f"https://www.nseindia.in/api/NextApi/apiClient/GetQuoteApi"
             f"?functionName=getSymbolData&marketType=N&series=EQ&symbol={symbol}"
         )
 
@@ -4218,8 +4218,8 @@ class Nse:
     #     >>> nse.cm_live_most_active_equity_by_value()
     #     """
     #     return self._cm_live_simple(
-    #         "https://www.nseindia.com/market-data/most-active-equities",
-    #         "https://www.nseindia.com/api/live-analysis-most-active-securities?index=value",
+    #         "https://www.nseindia.in/market-data/most-active-equities",
+    #         "https://www.nseindia.in/api/live-analysis-most-active-securities?index=value",
     #     )
 
     # def cm_live_most_active_equity_by_vol(self) -> pd.DataFrame | None:
@@ -4234,8 +4234,8 @@ class Nse:
     #     >>> nse.cm_live_most_active_equity_by_vol()
     #     """
     #     return self._cm_live_simple(
-    #         "https://www.nseindia.com/market-data/most-active-equities",
-    #         "https://www.nseindia.com/api/live-analysis-most-active-securities?index=volume",
+    #         "https://www.nseindia.in/market-data/most-active-equities",
+    #         "https://www.nseindia.in/api/live-analysis-most-active-securities?index=volume",
     #     )
 
     def cm_live_most_active_equity(
@@ -4262,8 +4262,8 @@ class Nse:
                 raise ValueError(f"index must be 'value' or 'volume', got {index!r}")
 
             return self._cm_live_simple(
-                "https://www.nseindia.com/market-data/most-active-equities",
-                f"https://www.nseindia.com/api/live-analysis-most-active-securities?index={index}",
+                "https://www.nseindia.in/market-data/most-active-equities",
+                f"https://www.nseindia.in/api/live-analysis-most-active-securities?index={index}",
             )
 
 
@@ -4273,8 +4273,8 @@ class Nse:
         2-week average comparison).
         """
         df = self._json_data_df(
-            "https://www.nseindia.com/market-data/volume-gainers-spurts",
-            "https://www.nseindia.com/api/live-analysis-volume-gainers",
+            "https://www.nseindia.in/market-data/volume-gainers-spurts",
+            "https://www.nseindia.in/api/live-analysis-volume-gainers",
         )
         if df is None:
             return None
@@ -4309,8 +4309,8 @@ class Nse:
         >>> nse.cm_live_52week_high()
         """
         return self._cm_live_52wk(
-            "https://www.nseindia.com/market-data/52-week-high-equity-market",
-            "https://www.nseindia.com/api/live-analysis-data-52weekhighstock",
+            "https://www.nseindia.in/market-data/52-week-high-equity-market",
+            "https://www.nseindia.in/api/live-analysis-data-52weekhighstock",
         )
 
     def cm_live_52week_low(self) -> pd.DataFrame | None:
@@ -4327,8 +4327,8 @@ class Nse:
         >>> nse.cm_live_52week_low()
         """
         return self._cm_live_52wk(
-            "https://www.nseindia.com/market-data/52-week-low-equity-market",
-            "https://www.nseindia.com/api/live-analysis-data-52weeklowstock",
+            "https://www.nseindia.in/market-data/52-week-low-equity-market",
+            "https://www.nseindia.in/api/live-analysis-data-52weeklowstock",
         )
 
     def cm_live_block_deal(self) -> pd.DataFrame | None:
@@ -4346,8 +4346,8 @@ class Nse:
         >>> nse.cm_live_block_deal()
         """
         df = self._json_data_df(
-            "https://www.nseindia.com/market-data/block-deal-watch",
-            "https://www.nseindia.com/api/block-deal",
+            "https://www.nseindia.in/market-data/block-deal-watch",
+            "https://www.nseindia.in/api/block-deal",
         )
         if df is None:
             return None
@@ -4386,7 +4386,7 @@ class Nse:
         """
         encoded = quote(symbol, safe="")
         data = self._chart_fetch(
-            f"https://www.nseindia.com/api/NextApi/apiClient/GetQuoteApi"
+            f"https://www.nseindia.in/api/NextApi/apiClient/GetQuoteApi"
             f"?functionName=getSymbolChartData&symbol={encoded}EQN&days={timeframe}"
         )
         if not data or "grapthData" not in data:
@@ -4456,8 +4456,8 @@ class Nse:
             "revisionRemark", "broadcastDateTime",
         ]
         return self._corp_filing(
-            "https://www.nseindia.com/companies-listing/corporate-filings-insider-trading",
-            "https://www.nseindia.com/api/corporates-pit-gg",
+            "https://www.nseindia.in/companies-listing/corporate-filings-insider-trading",
+            "https://www.nseindia.in/api/corporates-pit-gg",
             *args,
             from_date=from_date, to_date=to_date, symbol=symbol, period=period,
             keep_cols=cols,
@@ -4506,8 +4506,8 @@ class Nse:
             "attchmntText", "attchmntFile", "fileSize", "an_dt",
         ]
         return self._corp_filing(
-            "https://www.nseindia.com/companies-listing/corporate-filings-announcements",
-            "https://www.nseindia.com/api/corporate-announcements",
+            "https://www.nseindia.in/companies-listing/corporate-filings-announcements",
+            "https://www.nseindia.in/api/corporate-announcements",
             *args,
             from_date=from_date, to_date=to_date, symbol=symbol,
             extra="&reqXbrl=false", keep_cols=cols,
@@ -4563,8 +4563,8 @@ class Nse:
             args, from_date, to_date, period, symbol, short=True
         )
         today     = datetime.now()
-        ref_url   = "https://www.nseindia.com/companies-listing/corporate-filings-actions"
-        base      = "https://www.nseindia.com/api/corporates-corporateActions"
+        ref_url   = "https://www.nseindia.in/companies-listing/corporate-filings-actions"
+        base      = "https://www.nseindia.in/api/corporates-corporateActions"
 
         if symbol and not any([from_date, to_date, period]):
             api = f"{base}?index=equities&symbol={symbol}"
@@ -4632,8 +4632,8 @@ class Nse:
         from_date = from_date or today
         to_date   = to_date   or today
         return self._corp_filing(
-            "https://www.nseindia.com/companies-listing/corporate-filings-event-calendar",
-            "https://www.nseindia.com/api/event-calendar",
+            "https://www.nseindia.in/companies-listing/corporate-filings-event-calendar",
+            "https://www.nseindia.in/api/event-calendar",
             from_date=from_date, to_date=to_date,
             keep_cols=["symbol", "company", "purpose", "bm_desc", "date"],
         )
@@ -4651,8 +4651,8 @@ class Nse:
         >>> nse.cm_live_upcoming_event_calendar()
         """
         data = self._get_json(
-            "https://www.nseindia.com/companies-listing/corporate-filings-event-calendar",
-            "https://www.nseindia.com/api/event-calendar?",
+            "https://www.nseindia.in/companies-listing/corporate-filings-event-calendar",
+            "https://www.nseindia.in/api/event-calendar?",
         )
         if not isinstance(data, list):
             return None
@@ -4695,8 +4695,8 @@ class Nse:
             "bm_date", "attachment", "attFileSize", "bm_timestamp",
         ]
         return self._corp_filing(
-            "https://www.nseindia.com/companies-listing/corporate-filings-board-meetings",
-            "https://www.nseindia.com/api/corporate-board-meetings",
+            "https://www.nseindia.in/companies-listing/corporate-filings-board-meetings",
+            "https://www.nseindia.in/api/corporate-board-meetings",
             *args,
             from_date=from_date, to_date=to_date, symbol=symbol,
             keep_cols=cols,
@@ -4748,8 +4748,8 @@ class Nse:
 
         # Build URL — intentionally NO date defaulting to match old code:
         # calling with no args fetches the full listing from NSE.
-        ref_url  = "https://www.nseindia.com/companies-listing/corporate-filings-postal-ballot"
-        base_api = "https://www.nseindia.com/api/postal-ballot"
+        ref_url  = "https://www.nseindia.in/companies-listing/corporate-filings-postal-ballot"
+        base_api = "https://www.nseindia.in/api/postal-ballot"
 
         if symbol and from_date and to_date:
             api = f"{base_api}?index=equities&from_date={from_date}&to_date={to_date}&symbol={symbol}"
@@ -4794,8 +4794,8 @@ class Nse:
         >>> nse.cm_live_hist_qualified_institutional_placement("RELIANCE")
         """
         return self._further_issue(
-            "https://www.nseindia.com/api/corporate-further-issues-qip",
-            "https://www.nseindia.com/companies-listing/corporate-filings-QIP",
+            "https://www.nseindia.in/api/corporate-further-issues-qip",
+            "https://www.nseindia.in/companies-listing/corporate-filings-QIP",
             {"In-Principle": "FIQIPIP", "Listing Stage": "FIQIPLS"},
             {
                 "In-Principle": {
@@ -4854,8 +4854,8 @@ class Nse:
         >>> nse.cm_live_hist_preferential_issue("In-Principle", "RELIANCE", "01-01-2025")
         """
         return self._further_issue(
-            "https://www.nseindia.com/api/corporate-further-issues-pref",
-            "https://www.nseindia.com/companies-listing/corporate-filings-PREF",
+            "https://www.nseindia.in/api/corporate-further-issues-pref",
+            "https://www.nseindia.in/companies-listing/corporate-filings-PREF",
             {"In-Principle": "FIPREFIP", "Listing Stage": "FIPREFLS"},
             {
                 "In-Principle": {
@@ -4910,8 +4910,8 @@ class Nse:
         >>> nse.cm_live_hist_right_issue("In-Principle", "RELIANCE", "01-01-2025")
         """
         return self._further_issue(
-            "https://www.nseindia.com/api/corporate-further-issues-ri",
-            "https://www.nseindia.com/companies-listing/corporate-filings-RI",
+            "https://www.nseindia.in/api/corporate-further-issues-ri",
+            "https://www.nseindia.in/companies-listing/corporate-filings-RI",
             {"In-Principle": "FIPREFIP", "Listing Stage": "FIPREFLS"},
             {
                 "In-Principle": {
@@ -4962,9 +4962,9 @@ class Nse:
         --------
         >>> nse.cm_live_voting_results()
         """
-        ref_url = "https://www.nseindia.com/companies-listing/corporate-filings-voting-results"
+        ref_url = "https://www.nseindia.in/companies-listing/corporate-filings-voting-results"
         data = self._get_json(
-            ref_url,"https://www.nseindia.com/api/corporate-voting-results?"
+            ref_url,"https://www.nseindia.in/api/corporate-voting-results?"
         )
 
         if not data:
@@ -5072,10 +5072,10 @@ class Nse:
         --------
         >>> nse.cm_live_qtly_shareholding_patterns()
         """
-        ref_url = "https://www.nseindia.com/companies-listing/corporate-filings-shareholding-pattern"
+        ref_url = "https://www.nseindia.in/companies-listing/corporate-filings-shareholding-pattern"
         data    = self._get_json(
             ref_url,
-            "https://www.nseindia.com/api/corporate-share-holdings-master?index=equities",
+            "https://www.nseindia.in/api/corporate-share-holdings-master?index=equities",
         )
         if not isinstance(data, list):
             return None
@@ -5122,9 +5122,9 @@ class Nse:
         """
         cols = ["symbol", "companyName", "fyFrom", "fyTo", "submissionDate", "revisionDate"]
         return self._corp_filing(
-            "https://www.nseindia.com/companies-listing/"
+            "https://www.nseindia.in/companies-listing/"
             "corporate-filings-bussiness-sustainabilitiy-reports",
-            "https://www.nseindia.com/api/corporate-bussiness-sustainabilitiy",
+            "https://www.nseindia.in/api/corporate-bussiness-sustainabilitiy",
             *args,
             from_date=from_date, to_date=to_date, symbol=symbol,
             keep_cols=cols,
@@ -5154,12 +5154,12 @@ class Nse:
         """
         self.rotate_user_agent()
         ep = {
-            "Nse": "https://www.nseindia.com/api/fiidiiTradeNse",
-            "All": "https://www.nseindia.com/api/fiidiiTradeReact",
+            "Nse": "https://www.nseindia.in/api/fiidiiTradeNse",
+            "All": "https://www.nseindia.in/api/fiidiiTradeReact",
         }
         try:
             resp = self._warm_and_fetch(
-                "https://www.nseindia.com/reports/fii-dii",
+                "https://www.nseindia.in/reports/fii-dii",
                 ep.get(exchange, ep["All"]),
                 timeout=10
             )
@@ -5574,13 +5574,13 @@ class Nse:
         from_date          = from_date or today
         to_date            = to_date   or today
 
-        ref_url = "https://www.nseindia.com/reports/price-band-changes"
+        ref_url = "https://www.nseindia.in/reports/price-band-changes"
         api_url = (
-            f"https://www.nseindia.com/api/eqsurvactions"
+            f"https://www.nseindia.in/api/eqsurvactions"
             f"?from_date={from_date}&to_date={to_date}&symbol={symbol}&csv=true"
             if symbol
             else
-            f"https://www.nseindia.com/api/eqsurvactions"
+            f"https://www.nseindia.in/api/eqsurvactions"
             f"?from_date={from_date}&to_date={to_date}&csv=true"
         )
         return self._get_csv_session(ref_url, api_url)
@@ -5628,9 +5628,9 @@ class Nse:
         )
         from_date, to_date = _resolve_dates(from_date, to_date, period)
 
-        ref_url = "https://www.nseindia.com/report-detail/eq_security"
+        ref_url = "https://www.nseindia.in/report-detail/eq_security"
         api_tpl = (
-            f"https://www.nseindia.com/api/historicalOR/"
+            f"https://www.nseindia.in/api/historicalOR/"
             f"generateSecurityWiseHistoricalData"
             f"?from={{}}&to={{}}&symbol={symbol}&type=priceVolumeDeliverable&series=ALL"
         )
@@ -5814,7 +5814,7 @@ class Nse:
         from_year, to_year, period = _parse_settlement_args(args, from_year, to_year, period)
         return self._monthly_settlement(
             from_year, to_year, period,
-            "https://www.nseindia.com/api/historicalOR/monthly-sett-stats-data?finYear={}-{}",
+            "https://www.nseindia.in/api/historicalOR/monthly-sett-stats-data?finYear={}-{}",
             {
                 "ST_DATE":                   "Month",
                 "ST_SETTLEMENT_NO":          "Settlement No",
@@ -5843,8 +5843,8 @@ class Nse:
         >>> nse.cm_monthly_most_active_equity()
         """
         data = self._get_json(
-            "https://www.nseindia.com/historical/most-active-securities",
-            "https://www.nseindia.com/api/historicalOR/most-active-securities-monthly",
+            "https://www.nseindia.in/historical/most-active-securities",
+            "https://www.nseindia.in/api/historicalOR/most-active-securities-monthly",
         )
         if not data or "data" not in data:
             return None
@@ -5913,13 +5913,13 @@ class Nse:
                 year -= 1
             month = now.month - 1 or 12
 
-        ref = "https://www.nseindia.com/option-chain"
+        ref = "https://www.nseindia.in/option-chain"
         if mode.lower() == "month_wise":
-            api = f"https://www.nseindia.com/api/historicalOR/advances-decline-monthly?year={year}"
+            api = f"https://www.nseindia.in/api/historicalOR/advances-decline-monthly?year={year}"
         else:
             mon_s = _NUM_MONTH.get(int(month), str(month)).upper()
             api = (
-                f"https://www.nseindia.com/api/historicalOR/advances-decline-monthly"
+                f"https://www.nseindia.in/api/historicalOR/advances-decline-monthly"
                 f"?year={mon_s}-{year}"
             )
 
@@ -5980,8 +5980,8 @@ class Nse:
         """
         encoded = quote(symbol, safe="")
         return self._get_json(
-            "https://www.nseindia.com/option-chain",
-            f"https://www.nseindia.com/api/NextApi/apiClient/GetQuoteApi"
+            "https://www.nseindia.in/option-chain",
+            f"https://www.nseindia.in/api/NextApi/apiClient/GetQuoteApi"
             f"?functionName=getSymbolDerivativesData&symbol={encoded}",
         )
 
@@ -6020,8 +6020,8 @@ class Nse:
         if key not in tmap:
             raise ValueError("Use C / P / O (or CALL/PUT/CONTRACTS)")
         return self._get_json(
-            "https://www.nseindia.com/option-chain",
-            f"https://www.nseindia.com/api/NextApi/apiClient/GetQuoteApi"
+            "https://www.nseindia.in/option-chain",
+            f"https://www.nseindia.in/api/NextApi/apiClient/GetQuoteApi"
             f"?functionName=getDerivativesMostActive&symbol={symbol}&callType={tmap[key]}",
         )
 
@@ -6043,8 +6043,8 @@ class Nse:
         >>> nse.identifier_based_fno_contracts_live_chart_data("OPTSTKTCS30-12-2025CE3300.00")
         """
         return self._get_json(
-            "https://www.nseindia.com/option-chain",
-            f"https://www.nseindia.com/api/NextApi/apiClient/GetQuoteApi"
+            "https://www.nseindia.in/option-chain",
+            f"https://www.nseindia.in/api/NextApi/apiClient/GetQuoteApi"
             f"?functionName=getIntradayGraphDerivative"
             f"&identifier={identifier}&type=W&token=1",
         )
@@ -6078,8 +6078,8 @@ class Nse:
 
         def _call():
             resp = self._warm_and_fetch(
-                f"https://www.nseindia.com/get-quotes/derivatives?symbol={symbol}",
-                f"https://www.nseindia.com/api/NextApi/apiClient/GetQuoteApi"
+                f"https://www.nseindia.in/get-quotes/derivatives?symbol={symbol}",
+                f"https://www.nseindia.in/api/NextApi/apiClient/GetQuoteApi"
                 f"?functionName=getSymbolDerivativesData&symbol={symbol}&instrumentType=FUT",
                 timeout=10
             )
@@ -6141,8 +6141,8 @@ class Nse:
             raise ValueError("category must be 'Stock Futures' or 'Stock Options'")
 
         resp = self._live_ref_fetch(
-            "https://www.nseindia.com/market-data/equity-derivatives-watch",
-            f"https://www.nseindia.com/api/liveEquity-derivatives?index={xref[category]}",
+            "https://www.nseindia.in/market-data/equity-derivatives-watch",
+            f"https://www.nseindia.in/api/liveEquity-derivatives?index={xref[category]}",
         )
         try:
             df = pd.DataFrame(resp.json()["data"])
@@ -6217,8 +6217,8 @@ class Nse:
         """
         key  = "value" if mode.lower() == "value" else "volume"
         resp = self._live_ref_fetch(
-            "https://www.nseindia.com/market-data/most-active-contracts",
-            "https://www.nseindia.com/api/snapshot-derivatives-equity?index=futures",
+            "https://www.nseindia.in/market-data/most-active-contracts",
+            "https://www.nseindia.in/api/snapshot-derivatives-equity?index=futures",
         )
         try:
             df = pd.DataFrame(resp.json()[key]["data"])
@@ -6262,8 +6262,8 @@ class Nse:
         key     = "OPTIDX" if mode == "Index" else "OPTSTK"
 
         resp = self._live_ref_fetch(
-            "https://www.nseindia.com/market-data/most-active-contracts",
-            f"https://www.nseindia.com/api/snapshot-derivatives-equity?index={api_idx}",
+            "https://www.nseindia.in/market-data/most-active-contracts",
+            f"https://www.nseindia.in/api/snapshot-derivatives-equity?index={api_idx}",
         )
         try:
             df = pd.DataFrame(resp.json()[key]["data"])
@@ -6326,8 +6326,8 @@ class Nse:
         >>> nse.fno_live_most_active_underlying()
         """
         resp = self._live_ref_fetch(
-            "https://www.nseindia.com/market-data/most-active-underlying",
-            "https://www.nseindia.com/api/live-analysis-most-active-underlying",
+            "https://www.nseindia.in/market-data/most-active-underlying",
+            "https://www.nseindia.in/api/live-analysis-most-active-underlying",
         )
         try:
             df = pd.DataFrame(resp.json()["data"])
@@ -6370,8 +6370,8 @@ class Nse:
         >>> nse.fno_live_change_in_oi()
         """
         resp = self._live_ref_fetch(
-            "https://www.nseindia.com/market-data/oi-spurts",
-            "https://www.nseindia.com/api/live-analysis-oi-spurts-underlyings",
+            "https://www.nseindia.in/market-data/oi-spurts",
+            "https://www.nseindia.in/api/live-analysis-oi-spurts-underlyings",
         )
         try:
             df = pd.DataFrame(resp.json()["data"])
@@ -6418,8 +6418,8 @@ class Nse:
         >>> nse.fno_live_oi_vs_price()
         """
         resp = self._live_ref_fetch(
-            "https://www.nseindia.com/market-data/oi-spurts",
-            "https://www.nseindia.com/api/live-analysis-oi-spurts-contracts",
+            "https://www.nseindia.in/market-data/oi-spurts",
+            "https://www.nseindia.in/api/live-analysis-oi-spurts-contracts",
         )
         try:
             rows = []
@@ -6479,8 +6479,8 @@ class Nse:
         """
         encoded = quote(symbol, safe="")
         return self._get_json(
-            "https://www.nseindia.com/option-chain",
-            f"https://www.nseindia.com/api/NextApi/apiClient/GetQuoteApi"
+            "https://www.nseindia.in/option-chain",
+            f"https://www.nseindia.in/api/NextApi/apiClient/GetQuoteApi"
             f"?functionName=getOptionChainDropdown&symbol={encoded}",
         )
 
@@ -6524,8 +6524,8 @@ class Nse:
         encoded = quote(symbol, safe="")
         try:
             resp = self._warm_and_fetch(
-                "https://www.nseindia.com/option-chain",
-                f"https://www.nseindia.com/api/option-chain-contract-info?symbol={encoded}",
+                "https://www.nseindia.in/option-chain",
+                f"https://www.nseindia.in/api/option-chain-contract-info?symbol={encoded}",
                 timeout=10
             )
             data = resp.json()
@@ -6641,7 +6641,7 @@ class Nse:
 
         symbol = symbol.upper().replace(" ", "%20").replace("&", "%26")
         base   = (
-            "https://www.nseindia.com/api/NextApi/apiClient/GetQuoteApi"
+            "https://www.nseindia.in/api/NextApi/apiClient/GetQuoteApi"
             f"?functionName=getOptionChainData&symbol={symbol}"
         )
         if strike_price is not None:
@@ -6650,7 +6650,7 @@ class Nse:
             params_str = f"expiryDate={expiry_date}"
 
         return self._get_json(
-            "https://www.nseindia.com/option-chain",
+            "https://www.nseindia.in/option-chain",
             f"{base}&params={params_str}",
         )
 
@@ -6717,7 +6717,7 @@ class Nse:
             oi_mode = "full"
 
         self.rotate_user_agent()
-        base_url = "https://www.nseindia.com/api/NextApi/apiClient/GetQuoteApi"
+        base_url = "https://www.nseindia.in/api/NextApi/apiClient/GetQuoteApi"
 
         full_cols = [
             "Fetch_Time", "Symbol", "Expiry_Date",
@@ -6801,7 +6801,7 @@ class Nse:
         if strike_price is not None:
             def _call_strike():
                 r = self._warm_and_fetch(
-                    "https://www.nseindia.com/option-chain",
+                    "https://www.nseindia.in/option-chain",
                     base_url,
                     params={
                         "functionName": "getOptionChainData",
@@ -6838,7 +6838,7 @@ class Nse:
         # ── Expiry-date mode ──────────────────────────────────────────────────
         def _call():
             r  = self._warm_and_fetch(
-                "https://www.nseindia.com/option-chain",
+                "https://www.nseindia.in/option-chain",
                 base_url,
                 params={"functionName": "getOptionChainDropdown", "symbol": symbol},
                 timeout=10,
@@ -6858,7 +6858,7 @@ class Nse:
                 target = avail[0]
 
             r2 = self._warm_and_fetch(
-                "https://www.nseindia.com/option-chain",
+                "https://www.nseindia.in/option-chain",
                 base_url,
                 params={
                     "functionName": "getOptionChainData",
@@ -6910,8 +6910,8 @@ class Nse:
 
         def _call():
             resp = self._warm_and_fetch(
-                f"https://www.nseindia.com/get-quotes/derivatives?symbol={symbol}",
-                f"https://www.nseindia.com/api/NextApi/apiClient/GetQuoteApi"
+                f"https://www.nseindia.in/get-quotes/derivatives?symbol={symbol}",
+                f"https://www.nseindia.in/api/NextApi/apiClient/GetQuoteApi"
                 f"?functionName=getSymbolDerivativesData&symbol={symbol}&instrumentType=OPT",
                 timeout=10
             )
@@ -6989,7 +6989,7 @@ class Nse:
         strike_part = "XX0" if inst_type.startswith("FUT") else strike
         contract    = f"{inst_type}{symbol.upper()}{expiry}{strike_part}.00"
         data        = self._chart_fetch(
-            f"https://www.nseindia.com/api/NextApi/apiClient/GetQuoteApi"
+            f"https://www.nseindia.in/api/NextApi/apiClient/GetQuoteApi"
             f"?functionName=getIntradayGraphDerivative"
             f"&identifier={contract}&type=W&token=1"
         )
@@ -7046,7 +7046,7 @@ class Nse:
 
             else:
                 # ---- 2. FALLBACK WITH COOKIE ----
-                warm_url = "https://www.nseindia.com/market-data/live-equity-market"
+                warm_url = "https://www.nseindia.in/market-data/live-equity-market"
                 self.session.get(warm_url, headers=self.headers, timeout=5)
 
                 dt_label = datetime.strptime(
@@ -7054,7 +7054,7 @@ class Nse:
                 ).strftime("%d-%b-%Y")
 
                 url2 = (
-                    "https://www.nseindia.com/api/reports?archives="
+                    "https://www.nseindia.in/api/reports?archives="
                     "%5B%7B%22name%22%3A%22F%26O%20-%20Bhavcopy(csv)%22%2C"
                     "%22type%22%3A%22archives%22%2C"
                     "%22category%22%3A%22derivatives%22%2C"
@@ -7475,8 +7475,8 @@ class Nse:
         >>> nse.future_price_volume_data("BANKNIFTY", "Index Futures", "3M")
         >>> nse.future_price_volume_data("NIFTY", "Index Futures", "NOV-24")
         """
-        REF  = "https://www.nseindia.com/report-detail/fo_eq_security"
-        BASE = "https://www.nseindia.com/api/historicalOR/foCPV"
+        REF  = "https://www.nseindia.in/report-detail/fo_eq_security"
+        BASE = "https://www.nseindia.in/api/historicalOR/foCPV"
         today = datetime.now()
         dd    = "%d-%m-%Y"
 
@@ -7518,7 +7518,7 @@ class Nse:
                 em  = ep[0].upper()
                 ey  = 2000 + int(ep[1])
                 meta_url = (
-                    f"https://www.nseindia.com/api/historicalOR/meta/foCPV/expireDts"
+                    f"https://www.nseindia.in/api/historicalOR/meta/foCPV/expireDts"
                     f"?instrument={instrument}&symbol={symbol}&year={ey}"
                 )
                 meta_resp = self._warm_and_fetch(REF, meta_url, timeout=15)
@@ -7674,11 +7674,11 @@ class Nse:
                     mon, yr = expiry.split("-")
                     ey      = 2000 + int(yr)
                     meta_url = (
-                        f"https://www.nseindia.com/api/historicalOR/meta/foCPV/expireDts"
+                        f"https://www.nseindia.in/api/historicalOR/meta/foCPV/expireDts"
                         f"?instrument={instrument}&symbol={symbol}&year={ey}"
                     )
                     meta_resp = self._warm_and_fetch(
-                        "https://www.nseindia.com/report-detail/fo_eq_security",
+                        "https://www.nseindia.in/report-detail/fo_eq_security",
                         meta_url, timeout=15
                     )
                     el      = meta_resp.json().get("expiresDts", [])
@@ -7717,8 +7717,8 @@ class Nse:
 
         def _call():
             return self._warm_and_fetch(
-                "https://www.nseindia.com/option-chain",
-                "https://www.nseindia.com/api/historicalOR/foCPV",
+                "https://www.nseindia.in/option-chain",
+                "https://www.nseindia.in/api/historicalOR/foCPV",
                 params=params,
                 timeout=15,
                 api_timeout=20,
@@ -7842,7 +7842,7 @@ class Nse:
         from_year, to_year, period = _parse_settlement_args(args, from_year, to_year, period)
         return self._monthly_settlement(
             from_year, to_year, period,
-            "https://www.nseindia.com/api/financial-monthlyStats?from_date=Apr-{}&to_date=Mar-{}",
+            "https://www.nseindia.in/api/financial-monthlyStats?from_date=Apr-{}&to_date=Mar-{}",
             {
                 "st_date":     "Month",
                 "st_Mtm":      "Fut MTM Settlement",
@@ -7979,8 +7979,8 @@ class Nse:
         >>> nse.quarterly_financial_results("TCS")
         """
         return self._get_json(
-            "https://www.nseindia.com/option-chain",
-            f"https://www.nseindia.com/api/NextApi/apiClient/GetQuoteApi"
+            "https://www.nseindia.in/option-chain",
+            f"https://www.nseindia.in/api/NextApi/apiClient/GetQuoteApi"
             f"?functionName=getIntegratedFilingData&symbol={symbol}",
         )
 
@@ -8098,7 +8098,7 @@ class Nse:
         # ── Build URL & fetch ──────────────────────────────────────────────
         symbol = symbol.strip().upper()
         url = (
-            "https://www.nseindia.com/api/NextApi/apiClient/GetQuoteApi"
+            "https://www.nseindia.in/api/NextApi/apiClient/GetQuoteApi"
             f"?functionName=getPeerComparisonData"
             f"&symbol={symbol}"
             f"&type={type_code}"
@@ -8106,7 +8106,7 @@ class Nse:
             f"&param=industry&index="
         )
 
-        data = self._get_json("https://www.nseindia.com/option-chain", url)
+        data = self._get_json("https://www.nseindia.in/option-chain", url)
 
         if not data:
             return pd.DataFrame()
@@ -8220,8 +8220,8 @@ class Nse:
         """
         try:
             raw = self._get_json(
-                "https://www.nseindia.com/option-chain",
-                "https://www.nseindia.com/api/NextApi/apiClient/commonApi"
+                "https://www.nseindia.in/option-chain",
+                "https://www.nseindia.in/api/NextApi/apiClient/commonApi"
                 "?functionName=getLatencyNanoSec",
             )
         except Exception as exc:
@@ -8330,7 +8330,7 @@ class Nse:
         """
         try:
             resp = self._live_ref_fetch(
-                "https://www.nseindia.com/option-chain",
+                "https://www.nseindia.in/option-chain",
                 url,
                 timeout=20,
                 api_timeout=30,
