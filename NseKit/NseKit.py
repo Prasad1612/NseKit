@@ -6877,6 +6877,250 @@ class Nse:
 
         return _to_df(payload, target)
 
+    def fno_live_option_greek(
+        self,
+        symbol:       str,
+        expiry_date:  str | None = None,
+        greek_mode:   str        = "compact",
+        strike_price: str | None = None,
+        text_format:  bool       = True,
+    ) -> pd.DataFrame:
+        """
+        Return an Option-Greeks table for a symbol (same layout as the NSE
+        "Option Greeks" web page).
+
+        Parameters
+        ----------
+        symbol : str
+            Underlying ticker, e.g. ``"NIFTY"``, ``"ABB"``.
+        expiry_date : str, optional
+            Target expiry in any pandas-parseable format. Defaults to
+            the nearest available expiry.
+            When supplied as a bare positional argument, a purely numeric
+            value (e.g. ``"7000"``) is treated as *strike_price* instead,
+            and ``"compact"`` / ``"full"`` is treated as *greek_mode*.
+        greek_mode : str, optional
+            ``"compact"`` (default) returns the columns shown on the NSE page:
+            IV, Vega, Theta, Gamma, Delta, Trade Price, Strike (both sides).
+            ``"full"`` adds the higher-order greeks (Vanna, Charm, Speed,
+            Color, Volga, Veta, Zomma, TGR, DTR, TV).
+        strike_price : str | int, optional
+            Fetch data for a specific strike across all available expiries.
+            When provided, *expiry_date* is ignored and the ``Expiry_Date``
+            column reflects each row's own expiry.
+        text_format : bool, optional
+            ``True`` (default) shows values exactly like the NSE page, as
+            text with fixed decimals (``296.00``, ``0.00060``, ``0.5611``);
+            missing values show as ``"-"``.
+            ``False`` returns numbers rounded to the same decimals
+            (``296.0``, ``0.0006``), with ``"-"`` for missing values.
+
+        Returns
+        -------
+        pd.DataFrame
+            compact columns:
+            Fetch_Time, Symbol, Expiry_Date,
+            CALLS_IV, CALLS_Vega, CALLS_Theta, CALLS_Gamma, CALLS_Delta,
+            CALLS_Trade_Price, Strike_Price,
+            PUTS_Trade_Price, PUTS_Delta, PUTS_Gamma, PUTS_Theta,
+            PUTS_Vega, PUTS_IV, Underlying_Value
+
+        Examples
+        --------
+        >>> nse.fno_live_option_greek("NIFTY")
+        >>> nse.fno_live_option_greek("NIFTY", expiry_date="01-Dec-2026")
+        >>> nse.fno_live_option_greek("NIFTY", "01-Dec-2026")
+        >>> nse.fno_live_option_greek("ABB", strike_price="7000")
+        >>> nse.fno_live_option_greek("ABB", "7000")
+        >>> nse.fno_live_option_greek("NIFTY", greek_mode="full")
+        >>> nse.fno_live_option_greek("NIFTY", "full")
+        >>> nse.fno_live_option_greek("NIFTY", "01-Dec-2026", "full")
+        """
+        # ── Positional-arg disambiguation ─────────────────────────────────────
+        if expiry_date is not None:
+            val = str(expiry_date).strip()
+            if val.lower() in ("full", "compact"):
+                greek_mode, expiry_date = val.lower(), None
+            elif val.lstrip("-").replace(".", "", 1).isdigit() and strike_price is None:
+                strike_price, expiry_date = val, None
+
+        if not isinstance(greek_mode, str) or greek_mode.strip().lower() not in ("full", "compact"):
+            greek_mode = "compact"
+        greek_mode = greek_mode.strip().lower()
+
+        self.rotate_user_agent()
+        warm_url      = "https://www.nseindia.in/option-chain"
+        greek_url     = "https://www.nseindia.in/api/NextApi/apiClient/OptionGreekApi"
+        dropdown_url  = "https://www.nseindia.in/api/NextApi/apiClient/GetQuoteApi"
+
+        # ── Column layout (mirrors the NSE page: Calls | Strike | Puts) ───────
+        extra = [  # (suffix, API key)
+            ("Vanna", "ogdVanna"), ("Charm", "ogdCharm"), ("Speed", "ogdSpeed"),
+            ("Color", "ogdColor"), ("Volga", "ogdVolga"), ("Veta",  "ogdVeta"),
+            ("Zomma", "ogdZomma"), ("TGR",   "ogdTgr"),   ("DTR",   "ogdDtr"),
+            ("TV",    "ogdTv"),
+        ]
+        core = [  # (suffix, API key) -- order as shown on the page
+            ("IV", "ogdIv"), ("Vega", "ogdVega"), ("Theta", "ogdTheta"),
+            ("Gamma", "ogdGamma"), ("Delta", "ogdDelta"),
+        ]
+
+        call_cols = [f"CALLS_{s}" for s, _ in core] + ["CALLS_Trade_Price"]
+        put_cols  = ["PUTS_Trade_Price"] + [f"PUTS_{s}" for s, _ in reversed(core)]
+        if greek_mode == "full":
+            call_cols = [f"CALLS_{s}" for s, _ in extra] + call_cols
+            put_cols  = put_cols + [f"PUTS_{s}" for s, _ in reversed(extra)]
+
+        col_names = (
+            ["Fetch_Time", "Symbol", "Expiry_Date"]
+            + call_cols + ["Strike_Price"] + put_cols
+            + ["Underlying_Value"]
+        )
+
+        # Greek / price columns are "object" so missing values can show as "-"
+        dtypes = {c: "object" for c in col_names}
+        dtypes.update({"Strike_Price": "float64", "Underlying_Value": "float64"})
+
+        empty = pd.DataFrame(columns=col_names).astype(dtypes)
+
+        # ── Helpers ───────────────────────────────────────────────────────────
+        # Decimals shown on the NSE page
+        decimals = {
+            "IV": 2, "Vega": 2, "Theta": 2, "Gamma": 5, "Delta": 4,
+            "Trade_Price": 2,
+        }
+
+        def _num(d: dict, key: str, suffix: str | None = None):
+            """null -> "-" ; otherwise formatted like the NSE page
+            (IV/Vega/Theta/Price 2 dp, Gamma 5 dp, Delta 4 dp)."""
+            v = d.get(key)
+            if v is None:
+                return "-"
+            dp = decimals.get(suffix)
+            if dp is None:
+                return v                      # higher-order greeks: raw value
+            return f"{v:.{dp}f}" if text_format else round(v, dp)
+
+        def _fmt_expiry(raw: str) -> str:
+            """'01-12-2026' -> '01-Dec-2026' (same style as option chain)."""
+            try:
+                return pd.to_datetime(raw, dayfirst=True).strftime("%d-%b-%Y")
+            except Exception:
+                return raw
+
+        def _build_row(item: dict, expiry: str, uv: float) -> dict:
+            ce = item.get("CE") or {}
+            pe = item.get("PE") or {}
+            row = {
+                "Fetch_Time":        None,          # filled by caller
+                "Symbol":            symbol,
+                "Expiry_Date":       expiry,
+                "Strike_Price":      item.get("strikePrice"),
+                "CALLS_Trade_Price": _num(ce, "ogdTradePrice", "Trade_Price"),
+                "PUTS_Trade_Price":  _num(pe, "ogdTradePrice", "Trade_Price"),
+                "Underlying_Value":  uv,
+            }
+            fields = core + (extra if greek_mode == "full" else [])
+            for suffix, key in fields:
+                row[f"CALLS_{suffix}"] = _num(ce, key, suffix)
+                row[f"PUTS_{suffix}"]  = _num(pe, key, suffix)
+            return row
+
+        def _to_df(payload: dict, default_expiry: str | None) -> pd.DataFrame:
+            ts      = payload.get("timestamp", datetime.now().strftime("%d-%b-%Y %H:%M:%S"))
+            uv      = payload.get("underlyingValue", 0)
+            records = payload.get("data", [])
+            if not records:
+                return empty
+
+            rows = []
+            for item in records:
+                if default_expiry is not None:
+                    expiry = default_expiry
+                else:  # strike mode: each row has its own expiry
+                    ce, pe = item.get("CE") or {}, item.get("PE") or {}
+                    expiry = _fmt_expiry(
+                        ce.get("expiryDate") or pe.get("expiryDate") or item.get("expiryDates", "")
+                    )
+                row = _build_row(item, expiry, uv)
+                row["Fetch_Time"] = ts
+                rows.append(row)
+
+            df = pd.DataFrame(rows, columns=col_names).astype(dtypes)
+            sort_cols = ["Expiry_Date", "Strike_Price"] if default_expiry is None else ["Strike_Price"]
+            if default_expiry is None:
+                # sort chronologically, not alphabetically
+                df["_exp"] = pd.to_datetime(df["Expiry_Date"], format="%d-%b-%Y", errors="coerce")
+                df = df.sort_values(["_exp", "Strike_Price"]).drop(columns="_exp")
+            else:
+                df = df.sort_values(sort_cols)
+            return df.reset_index(drop=True)
+
+        # ── Strike-price mode ─────────────────────────────────────────────────
+        if strike_price is not None:
+            def _call_strike():
+                r = self._warm_and_fetch(
+                    warm_url,
+                    greek_url,
+                    params={
+                        "functionName": "getOptionGreekTableData",
+                        "symbol":       symbol,
+                        "params":       f"strikePrice={strike_price}",
+                    },
+                    timeout=15,
+                )
+                return r.json()
+
+            try:
+                payload = self._retry(_call_strike)
+            except Exception as exc:
+                self._log_error("fno_live_option_greek", exc)
+                return empty
+
+            return _to_df(payload, None)
+
+        # ── Expiry-date mode ──────────────────────────────────────────────────
+        def _call():
+            r = self._warm_and_fetch(
+                warm_url,
+                dropdown_url,
+                params={"functionName": "getOptionChainDropdown", "symbol": symbol},
+                timeout=10,
+            )
+            avail = r.json().get("expiryDates", [])
+            if not avail:
+                raise ValueError("No expiry dates found")
+
+            if expiry_date:
+                try:
+                    t = pd.to_datetime(expiry_date, dayfirst=True).strftime("%d-%b-%Y")
+                except Exception:
+                    t = expiry_date.strip()
+                target = t if t in avail else avail[0]
+            else:
+                target = avail[0]
+
+            r2 = self._warm_and_fetch(
+                warm_url,
+                greek_url,
+                params={
+                    "functionName": "getOptionGreekTableData",
+                    "symbol":       symbol,
+                    "params":       f"expiryDate={target}",
+                },
+                timeout=15,
+            )
+            return r2.json(), target
+
+        try:
+            payload, target = self._retry(_call)
+        except Exception as exc:
+            self._log_error("fno_live_option_greek", exc)
+            return empty
+
+        return _to_df(payload, target)
+
+
     def fno_live_active_contracts(
         self,
         symbol:      str,
