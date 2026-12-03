@@ -1882,14 +1882,14 @@ class Nse:
 
         if raw_data:
             return self._get_csv_archive(
-                f"https://nsearchives.nseindia.com/content/nsccl/"
+                f"https://nsearchives.nseindia.in/content/nsccl/"
                 f"fao_participant_{suffix}_{ds}.csv"
             )
 
         # skiprows=1 → skip "Participant 2026" metadata row
         # Row 1 becomes header automatically
         df = self._get_csv_archive(
-            f"https://nsearchives.nseindia.com/content/nsccl/"
+            f"https://nsearchives.nseindia.in/content/nsccl/"
             f"fao_participant_{suffix}_{ds}.csv",
             skiprows=1,
         )
@@ -2525,7 +2525,7 @@ class Nse:
         """
         dt  = _fmt_trade_date(trade_date, "%d%m%y")
         raw = self._get_archive(
-            f"https://nsearchives.nseindia.com/content/indices/"
+            f"https://nsearchives.nseindia.in/content/indices/"
             f"top10nifty50_{dt.upper()}.csv"
         )
         return pd.read_csv(BytesIO(raw)) if raw else None
@@ -2548,7 +2548,7 @@ class Nse:
         >>> nse.nse_6m_nifty_50(list_only=True)
         """
         return self._nse_csv_list(
-            "https://nsearchives.nseindia.com/content/indices/ind_nifty50list.csv",
+            "https://nsearchives.nseindia.in/content/indices/ind_nifty50list.csv",
             ["Company Name", "Industry", "Symbol", "Series", "ISIN Code"],
             "Symbol", list_only,
         )
@@ -2571,7 +2571,7 @@ class Nse:
         >>> nse.nse_6m_nifty_500(list_only=True)
         """
         return self._nse_csv_list(
-            "https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv",
+            "https://nsearchives.nseindia.in/content/indices/ind_nifty500list.csv",
             ["Company Name", "Industry", "Symbol", "Series", "ISIN Code"],
             "Symbol", list_only,
         )
@@ -2594,7 +2594,7 @@ class Nse:
         >>> nse.nse_eod_equity_full_list(list_only=True)
         """
         return self._nse_csv_list(
-            "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv",
+            "https://nsearchives.nseindia.in/content/equities/EQUITY_L.csv",
             ["SYMBOL", "NAME OF COMPANY", "SERIES", "DATE OF LISTING", "FACE VALUE"],
             "SYMBOL", list_only,
         )
@@ -3307,7 +3307,7 @@ class Nse:
         >>> nse.index_eod_bhav_copy("17-10-2025")
         """
         raw = self._get_archive(
-            f"https://nsearchives.nseindia.com/content/indices/"
+            f"https://nsearchives.nseindia.in/content/indices/"
             f"ind_close_all_{_fmt_trade_date(trade_date)}.csv"
         )
         return pd.read_csv(BytesIO(raw)) if raw else None
@@ -5205,7 +5205,7 @@ class Nse:
         """
         try:
             raw = self._get_archive(
-                f"https://nsearchives.nseindia.com/archives/equities/mkt/"
+                f"https://nsearchives.nseindia.in/archives/equities/mkt/"
                 f"MA{_fmt_trade_date(trade_date, '%d%m%y')}.csv"
             )
             return list(csv.reader(raw.decode("utf-8", "ignore").splitlines())) if raw else None
@@ -5233,7 +5233,7 @@ class Nse:
         """
         dt  = _fmt_trade_date(trade_date)
         raw = self._get_archive(
-            f"https://nsearchives.nseindia.com/products/content/"
+            f"https://nsearchives.nseindia.in/products/content/"
             f"sec_bhavdata_full_{dt}.csv"
         )
         if not raw:
@@ -5264,7 +5264,7 @@ class Nse:
         """
         dt  = _fmt_trade_date(trade_date, "%Y%m%d")
         raw = self._get_archive(
-            f"https://nsearchives.nseindia.com/content/cm/"
+            f"https://nsearchives.nseindia.in/content/cm/"
             f"BhavCopy_NSE_CM_0_0_0_{dt}_F_0000.csv.zip"
         )
         if not raw:
@@ -5293,7 +5293,7 @@ class Nse:
         try:
             dt  = _fmt_trade_date(trade_date)
             raw = self._get_archive(
-                f"https://nsearchives.nseindia.com/content/"
+                f"https://nsearchives.nseindia.in/content/"
                 f"CM_52_wk_High_low_{dt}.csv"
             )
             return list(csv.reader(raw.decode("utf-8", "ignore").splitlines())) if raw else None
@@ -5313,7 +5313,7 @@ class Nse:
         >>> nse.cm_eod_bulk_deal()
         """
         return self._get_csv_archive(
-            "https://nsearchives.nseindia.com/content/equities/bulk.csv"
+            "https://nsearchives.nseindia.in/content/equities/bulk.csv"
         )
 
     def cm_eod_block_deal(self) -> pd.DataFrame | None:
@@ -5328,7 +5328,7 @@ class Nse:
         >>> nse.cm_eod_block_deal()
         """
         return self._get_csv_archive(
-            "https://nsearchives.nseindia.com/content/equities/block.csv"
+            "https://nsearchives.nseindia.in/content/equities/block.csv"
         )
 
     def cm_eod_series_change(self) -> pd.DataFrame | None:
@@ -5343,7 +5343,7 @@ class Nse:
         >>> nse.cm_eod_series_change()
         """
         return self._get_csv_archive(
-            "https://nsearchives.nseindia.com/content/equities/series_change.csv"
+            "https://nsearchives.nseindia.in/content/equities/series_change.csv"
         )
 
     def cm_eod_shortselling(self, trade_date: str) -> pd.DataFrame | None:
@@ -5363,7 +5363,7 @@ class Nse:
         >>> nse.cm_eod_shortselling("17-10-2025")
         """
         return self._get_csv_archive(
-            f"https://nsearchives.nseindia.com/archives/equities/shortSelling/"
+            f"https://nsearchives.nseindia.in/archives/equities/shortSelling/"
             f"shortselling_{_fmt_trade_date(trade_date).upper()}.csv"
         )
 
@@ -5387,7 +5387,7 @@ class Nse:
         """
         dt  = datetime.strptime(trade_date, "%d-%m-%y")
         raw = self._get_archive(
-            f"https://nsearchives.nseindia.com/content/cm/"
+            f"https://nsearchives.nseindia.in/content/cm/"
             f"REG1_IND{dt.strftime('%d%m%y').upper()}.csv"
         )
         if not raw:
@@ -5415,7 +5415,7 @@ class Nse:
         >>> nse.cm_eod_eq_band_changes("17-10-2025")
         """
         return self._get_csv_archive(
-            f"https://nsearchives.nseindia.com/content/equities/"
+            f"https://nsearchives.nseindia.in/content/equities/"
             f"eq_band_changes_{_fmt_trade_date(trade_date).upper()}.csv"
         )
 
@@ -5436,7 +5436,7 @@ class Nse:
         >>> nse.cm_eod_eq_price_band("17-10-2025")
         """
         return self._get_csv_archive(
-            f"https://nsearchives.nseindia.com/content/equities/"
+            f"https://nsearchives.nseindia.in/content/equities/"
             f"sec_list_{_fmt_trade_date(trade_date).upper()}.csv"
         )
 
@@ -5457,7 +5457,7 @@ class Nse:
         >>> nse.cm_eod_pe_ratio("17-10-25")
         """
         return self._get_csv_archive(
-            f"https://nsearchives.nseindia.com/content/equities/peDetail/"
+            f"https://nsearchives.nseindia.in/content/equities/peDetail/"
             f"PE_{_fmt_trade_date(trade_date, '%d%m%y').upper()}.csv"
         )
 
@@ -5481,7 +5481,7 @@ class Nse:
         >>> nse.cm_eod_mcap("17-10-25")
         """
         raw = self._get_archive(
-            f"https://nsearchives.nseindia.com/archives/equities/bhavcopy/pr/"
+            f"https://nsearchives.nseindia.in/archives/equities/bhavcopy/pr/"
             f"PR{_fmt_trade_date(trade_date, '%d%m%y').upper()}.zip"
         )
         if not raw:
@@ -5505,7 +5505,7 @@ class Nse:
         >>> nse.cm_eod_eq_name_change()
         """
         return self._name_change_csv(
-            "https://nsearchives.nseindia.com/content/equities/namechange.csv",
+            "https://nsearchives.nseindia.in/content/equities/namechange.csv",
             has_header=True,
         )
 
@@ -5522,7 +5522,7 @@ class Nse:
         >>> nse.cm_eod_eq_symbol_change()
         """
         return self._name_change_csv(
-            "https://nsearchives.nseindia.com/content/equities/symbolchange.csv",
+            "https://nsearchives.nseindia.in/content/equities/symbolchange.csv",
             has_header=False,
         )
 
@@ -7282,7 +7282,7 @@ class Nse:
         try:
             self.rotate_user_agent()
             archive_url = (
-                "https://nsearchives.nseindia.com/content/fo/"
+                "https://nsearchives.nseindia.in/content/fo/"
                 f"BhavCopy_NSE_FO_0_0_0_{_fmt_trade_date(trade_date, '%Y%m%d')}_F_0000.csv.zip"
             )
 
@@ -7352,7 +7352,7 @@ class Nse:
         fmt = _fmt_trade_date(trade_date, "%d-%b-%Y")
         fmt = fmt[:3] + fmt[3:].capitalize()
         raw = self._get_archive(
-            f"https://nsearchives.nseindia.com/content/fo/fii_stats_{fmt}.xls"
+            f"https://nsearchives.nseindia.in/content/fo/fii_stats_{fmt}.xls"
         )
         return self._read_excel(raw) if raw else None
 
@@ -7374,7 +7374,7 @@ class Nse:
         >>> nse.fno_eod_top10_fut("17-10-2025")
         """
         return self._zip_rows(
-            f"https://nsearchives.nseindia.com/archives/fo/mkt/"
+            f"https://nsearchives.nseindia.in/archives/fo/mkt/"
             f"fo{_fmt_trade_date(trade_date).upper()}.zip",
             "ttfut",
         )
@@ -7396,7 +7396,7 @@ class Nse:
         >>> nse.fno_eod_top20_opt("31-12-2025")
         """
         return self._zip_rows(
-            f"https://nsearchives.nseindia.com/archives/fo/mkt/"
+            f"https://nsearchives.nseindia.in/archives/fo/mkt/"
             f"fo{_fmt_trade_date(trade_date)}.zip",
             "ttopt",
         )
@@ -7418,7 +7418,7 @@ class Nse:
         >>> nse.fno_eod_sec_ban("17-10-2025")
         """
         return self._get_csv_archive(
-            f"https://nsearchives.nseindia.com/archives/fo/sec_ban/"
+            f"https://nsearchives.nseindia.in/archives/fo/sec_ban/"
             f"fo_secban_{_fmt_trade_date(trade_date).upper()}.csv"
         )
 
@@ -7439,7 +7439,7 @@ class Nse:
         >>> nse.fno_eod_top_10_clearing_members("17-10-2025")
         """
         return self._get_csv_archive(
-            f"https://nsearchives.nseindia.com/content/nsccl/"
+            f"https://nsearchives.nseindia.in/content/nsccl/"
             f"fao_top10cm_to_{_fmt_trade_date(trade_date).upper()}.csv"
         )
     
@@ -7473,7 +7473,7 @@ class Nse:
         fmt = datetime.strptime(trade_date,"%d-%m-%Y").strftime("%d%m%y")
 
         raw = self._get_archive(
-            f"https://nsearchives.nseindia.com/archives/fo/cat/fo_cat_turnover_{fmt}.xls"
+            f"https://nsearchives.nseindia.in/archives/fo/cat/fo_cat_turnover_{fmt}.xls"
         )
 
         if not raw:
@@ -7519,7 +7519,7 @@ class Nse:
         >>> nse.fno_eod_mwpl_3("17-10-2025")
         """
         raw = self._get_archive(
-            f"https://nsearchives.nseindia.com/content/nsccl/"
+            f"https://nsearchives.nseindia.in/content/nsccl/"
             f"mwpl_cli_{_fmt_trade_date(trade_date).upper()}.xls"
         )
         if not raw:
@@ -7561,7 +7561,7 @@ class Nse:
         >>> nse.fno_eod_combine_oi("17-10-2025")
         """
         raw = self._get_archive(
-            f"https://nsearchives.nseindia.com/archives/nsccl/mwpl/"
+            f"https://nsearchives.nseindia.in/archives/nsccl/mwpl/"
             f"combineoi_{_fmt_trade_date(trade_date).upper()}.zip"
         )
         if not raw:
@@ -7647,7 +7647,7 @@ class Nse:
         """
         try:
             raw = self._get_archive(
-                "https://nsearchives.nseindia.com/content/fo/fo_mktlots.csv"
+                "https://nsearchives.nseindia.in/content/fo/fo_mktlots.csv"
             )
             if not raw:
                 return None
@@ -8515,7 +8515,7 @@ class Nse:
         """
         try:
             raw  = self._get_archive(
-                "https://nsearchives.nseindia.com/content/RSS/Annual_Reports.xml"
+                "https://nsearchives.nseindia.in/content/RSS/Annual_Reports.xml"
             )
             if not raw:
                 return pd.DataFrame()
