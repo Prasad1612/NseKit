@@ -5,26 +5,27 @@ Rule:  PASS  → real data returned (non-None, non-empty)
        FAIL  → None / empty DataFrame / empty list / exception
        (Unit helpers that need no network always PASS on their own logic)
 
-Run all:
-    pytest test_nsekit.py -v --tb=short
+Run (this file is its own runner):
+    python test_nsekit.py                       # ALL tests
+    python test_nsekit.py --failed              # only tests that failed last run (-f)
+    python test_nsekit.py --offline             # no-network unit tests only
+    python test_nsekit.py -k Stocks             # any other pytest args are passed through
 
-Skip live (offline only):
-    pytest test_nsekit.py -v -m "not live"
+Plain pytest also works:
+    pytest test_nsekit.py -v --tb=short
+    pytest test_nsekit.py --lf                  # last failed
+    pytest test_nsekit.py -m "not live"
 """
 
 from __future__ import annotations
 from datetime import datetime, timedelta
+
 import pandas as pd
 import pytest
 
 import NseKit
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Marks registration
-# ──────────────────────────────────────────────────────────────────────────────
-def pytest_configure(config):
-    config.addinivalue_line("markers", "live: requires live NSE / SEBI network access")
-    config.addinivalue_line("markers", "slow: fetches large historical chunks (> 5 s)")
+# Custom marks (`live`, `slow`) are registered in pytest.ini next to this file.
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Shared session fixture  (warm-up cost paid once for the whole run)
@@ -69,6 +70,11 @@ def _has_dict(result, keys: set | None = None, label: str = "") -> None:
 
 def _today()     -> str: return datetime.now().strftime("%d-%m-%Y")
 def _ago(n: int) -> str: return (datetime.now() - timedelta(days=n)).strftime("%d-%m-%Y")
+
+
+def _mcap_cr(df) -> pd.Series:
+    """Mkt Cap column (text as NSE shows it, e.g. '2,875.23 Cr') as floats in ₹ Cr."""
+    return NseKit._to_num(df["Mkt Cap (₹ Cr.)"], "Cr")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -573,10 +579,13 @@ class TestHistoricalEquity:
         _has_data(nse.cm_hist_bulk_deals("1M"), label="bulk_deals_1M")
 
     def test_bulk_deals_symbol(self, nse):
-        # RELIANCE is large-cap — zero bulk deals ever. Use DSSL (small-cap,
-        # from NseKit docstring) with explicit date range that has confirmed data.
-        _has_data(nse.cm_hist_bulk_deals("COFFEEDAY", DATE_FROM, EOD_DATE),
-                  label="bulk_deals_sym")
+        # Pick a symbol that really had a bulk deal in the last 3 months,
+        # then query that symbol - no dependence on a hard-coded name/date.
+        base = nse.cm_hist_bulk_deals("3M")
+        if base is None or base.empty:
+            pytest.skip("No bulk deals in last 3M")
+        sym = str(base["Symbol"].iloc[0]).strip()
+        _has_data(nse.cm_hist_bulk_deals(sym, "3M"), label="bulk_deals_sym")
 
     def test_block_deals(self, nse):
         _has_data(nse.cm_hist_block_deals("1M"), label="block_deals")
@@ -598,8 +607,14 @@ class TestHistoricalEquity:
         _has_data(nse.cm_live_hist_insider_trading("1M"), label="insider_1M")
 
     def test_insider_trading_range(self, nse):
+        # Pick a symbol that has filings in the last month, then query it
+        # with an explicit date range.
+        base = nse.cm_live_hist_insider_trading("1M")
+        if base is None or base.empty:
+            pytest.skip("No insider filings in last 1M")
+        sym = str(base["symbol"].iloc[0]).strip()
         _has_data(
-            nse.cm_live_hist_insider_trading("WIPRO", DATE_FROM, DATE_TO),
+            nse.cm_live_hist_insider_trading(sym, _ago(30), _today()),
             label="insider_range"
         )
 
@@ -650,8 +665,8 @@ class TestCorporateFilings:
         _has_data(nse.cm_live_hist_corporate_action(self.SYM), label="corp_action_sym")
 
     def test_corporate_action_filter_dividend(self, nse):
-        # 3rd positional arg is parsed as filter by _unpack_args
-        df = nse.cm_live_hist_corporate_action(DATE_FROM, DATE_TO, filter="Dividend")
+        # 2-day window can legitimately have no dividends; use the last 3 months
+        df = nse.cm_live_hist_corporate_action("3M", filter="Dividend")
         _has_df(df, label="corp_action_dividend")
         assert df["PURPOSE"].str.contains("Dividend", case=False).all()
 
@@ -1210,7 +1225,7 @@ class TestStocksTraded:
         threshold = 1_000.0   # ₹ 1,000 Cr
         df = nse.cm_live_stocks_traded(mkt_cap_gte=threshold)
         _has_df(df, min_rows=1, label=f"mkt_cap_gte_{threshold}")
-        assert (df["Mkt Cap (₹ Cr.)"] >= threshold).all(), \
+        assert (_mcap_cr(df) >= threshold).all(), \
             "Row below mkt_cap_gte threshold found"
 
     def test_mkt_cap_gte_very_high_returns_none_or_df(self, nse):
@@ -1225,7 +1240,7 @@ class TestStocksTraded:
         threshold = 500.0   # ₹ 500 Cr
         df = nse.cm_live_stocks_traded(mkt_cap_lte=threshold)
         _has_df(df, min_rows=1, label=f"mkt_cap_lte_{threshold}")
-        assert (df["Mkt Cap (₹ Cr.)"] <= threshold).all(), \
+        assert (_mcap_cr(df) <= threshold).all(), \
             "Row above mkt_cap_lte threshold found"
 
     # ── Combined filters ──────────────────────────────────────────────────────
@@ -1233,33 +1248,33 @@ class TestStocksTraded:
         df = nse.cm_live_stocks_traded("EQ", mkt_cap_gte=1_000)
         _has_df(df, min_rows=1, label="EQ+mkt_cap_gte_1000")
         assert (df["Series"].str.upper() == "EQ").all()
-        assert (df["Mkt Cap (₹ Cr.)"] >= 1_000).all()
+        assert (_mcap_cr(df) >= 1_000).all()
 
     def test_combined_series_and_mkt_cap_lte(self, nse):
         df = nse.cm_live_stocks_traded("EQ", mkt_cap_lte=500)
         if df is not None:
             assert (df["Series"].str.upper() == "EQ").all()
-            assert (df["Mkt Cap (₹ Cr.)"] <= 500).all()
+            assert (_mcap_cr(df) <= 500).all()
 
     def test_combined_mkt_cap_range(self, nse):
         df = nse.cm_live_stocks_traded(mkt_cap_gte=500, mkt_cap_lte=5_000)
         _has_df(df, min_rows=1, label="mkt_cap_500_to_5000")
-        assert (df["Mkt Cap (₹ Cr.)"] >= 500).all()
-        assert (df["Mkt Cap (₹ Cr.)"] <= 5_000).all()
+        assert (_mcap_cr(df) >= 500).all()
+        assert (_mcap_cr(df) <= 5_000).all()
 
     def test_combined_all_three_filters(self, nse):
         df = nse.cm_live_stocks_traded("EQ", mkt_cap_gte=500, mkt_cap_lte=10_000)
         if df is not None:
             assert (df["Series"].str.upper() == "EQ").all()
-            assert (df["Mkt Cap (₹ Cr.)"] >= 500).all()
-            assert (df["Mkt Cap (₹ Cr.)"] <= 10_000).all()
+            assert (_mcap_cr(df) >= 500).all()
+            assert (_mcap_cr(df) <= 10_000).all()
 
     # ── Unit sanity checks (values already in correct units from NSE) ────────
     # def test_mkt_cap_is_positive(self, nse):
     #     """Market cap should be positive for all traded stocks."""
     #     df = nse.cm_live_stocks_traded()
     #     _has_df(df)
-    #     assert (df["Mkt Cap (₹ Cr.)"] > 0).all(), \
+    #     assert (_mcap_cr(df) > 0).all(), \
     #         "Negative or zero Mkt Cap found"
 
     # def test_value_is_positive(self, nse):
@@ -1273,7 +1288,7 @@ class TestStocksTraded:
         """Volume (Lakhs) should be > 0 for traded stocks."""
         df = nse.cm_live_stocks_traded()
         _has_df(df)
-        assert (df["Volume (Lakhs)"] >= 0).all(), "Negative volume found"
+        assert (NseKit._to_num(df["Volume (Lakhs)"], "L") >= 0).all(), "Negative volume found"
 
     def test_index_is_reset_after_filter(self, nse):
         df = nse.cm_live_stocks_traded("EQ", mkt_cap_gte=1_000)
@@ -1518,3 +1533,27 @@ class TestPeerComparison:
     def test_invalid_quarter_raises(self, nse):
         with pytest.raises(ValueError, match="Cannot parse quarter"):
             nse.peer_comparison(self.SYMBOL, "Q4 2025")
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# RUNNER — `python test_nsekit.py [--all | --failed | --offline] [pytest args]`
+# ══════════════════════════════════════════════════════════════════════════════
+
+if __name__ == "__main__":
+    import argparse
+    import sys
+
+    ap = argparse.ArgumentParser(description="NseKit test runner")
+    grp = ap.add_mutually_exclusive_group()
+    grp.add_argument("-a", "--all", action="store_true", help="run all tests (default)")
+    grp.add_argument("-f", "--failed", action="store_true",
+                     help="run only tests that failed last time")
+    grp.add_argument("--offline", action="store_true", help="skip live (network) tests")
+    opts, extra = ap.parse_known_args()
+
+    cmd = [__file__, "-v", "--tb=short"]
+    if opts.failed:
+        cmd += ["--lf", "--lfnf=none"]      # nothing failed last time -> run nothing
+    elif opts.offline:
+        cmd += ["-m", "not live"]
+    sys.exit(pytest.main(cmd + extra))

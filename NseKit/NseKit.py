@@ -26,11 +26,9 @@ from datetime import datetime, timedelta
 from io import BytesIO, StringIO
 from urllib.parse import quote
 
-import feedparser
 import numpy as np
 import pandas as pd
 import requests
-from bs4 import BeautifulSoup, MarkupResemblesLocatorWarning
 
 try:  # optional: Chrome TLS/HTTP2 impersonation (fixes 403 on Colab / cloud hosts)
     from curl_cffi import requests as _cffi_requests
@@ -46,20 +44,23 @@ logger = logging.getLogger(__name__)
 
 # ── Constants ──────────────────────────────────────────────────────────────────
 
-_USER_AGENTS: list[str] = [
-    # Chrome 158 - Windows
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
-    # Chrome 158 - macOS
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
-    # Chrome 158 - Linux
-    "Mozilla/5.0 (X11; Linux x86_64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
-    # Chrome 157 - Windows
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36",
-]
+_WARM_URL = "https://www.nseindia.in/option-chain"
+
+# Tiny in-process cache for static archive downloads (repeat calls on one file).
+_ARCHIVE_CACHE: dict = {}
+_ARCHIVE_TTL        = 120            # seconds
+_ARCHIVE_MAX_ITEMS  = 8
+_ARCHIVE_MAX_BYTES  = 20_000_000
+
+# One fixed Chrome identity per session (matches curl_cffi's "chrome" impersonation).
+_HEADERS: dict = {
+    "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                   "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"),
+    "Accept":          "*/*",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Accept-Encoding": "gzip, deflate",
+    "Referer":         "https://www.nseindia.in/get-quotes/equity?symbol=HDFCBANK",
+}
 
 # ══════════════════════════════════════════════════════════════════════════════
 # NseConfig — central control panel (read by ALL Nse instances)
@@ -81,6 +82,10 @@ _USER_AGENTS: list[str] = [
 # All fields have safe defaults so zero-config usage still works:
 #   nse = Nse()   # same behaviour as before
 
+class _NoData(ValueError):
+    """Server answered correctly but there are no rows (never retried)."""
+
+
 class NseConfig:
     """
     Central configuration panel for all ``Nse`` instances.
@@ -92,10 +97,8 @@ class NseConfig:
     Attributes
     ----------
     max_rps : float
-        Maximum requests per second, shared across all ``Nse`` instances
-        and threads via a token-bucket rate limiter.  The lock is held
-        only for token arithmetic — never during the sleep — so threads
-        are never serialised for the full inter-request interval.
+        Maximum requests per second, shared by all ``Nse`` instances and
+        threads (requests are spaced at least ``1/max_rps`` s apart).
         Default ``3.0``.
     retries : int
         Number of *extra* retry attempts after the first failure.
@@ -123,14 +126,9 @@ class NseConfig:
     retry_delay: float = 2.0
     cookie_cache: bool = True
 
-    # ── Internal rate-limit state (not for direct use) ────────────────────
-    # A single lock guards _tokens and _last_refill so that all Nse instances
-    # in a process share one rate budget (NSE sees one IP).  The lock is held
-    # only for the arithmetic — never during the sleep — so threads are not
-    # serialised for the full inter-request interval.
-    _lock:        threading.Lock = threading.Lock()
-    _tokens:      float          = 3.0   # starts full; clamped to max_rps on first _throttle call
-    _last_refill: float          = 0.0   # monotonic timestamp
+    # Shared limiter state: next monotonic time a request may start.
+    _lock:      threading.Lock = threading.Lock()
+    _next_slot: float          = 0.0
 
     def __init_subclass__(cls, **kw):
         raise TypeError("NseConfig is not meant to be subclassed")
@@ -344,6 +342,49 @@ def _resolve_dates(
     return from_s, to_s
 
 
+_UNIT_MULT: dict[str, float] = {
+    "": 1.0, "K": 1e3, "L": 1e5, "LAKH": 1e5, "LAKHS": 1e5,
+    "CR": 1e7, "CRORE": 1e7, "CRORES": 1e7,
+}
+_NUM_UNIT_RE = r"^\s*₹?\s*([-+]?[\d,]*\.?\d+)\s*([A-Za-z]*)\s*%?\s*$"
+
+
+def _to_num(series: pd.Series, unit: str | None = None) -> pd.Series:
+    """
+    Parse numbers NSE sends as text: ``"1,234.50"``, ``"18,03,210.78 Cr"``,
+    ``"183.26 L"``, ``"₹ 12"``, ``"5%"``.  Unparseable cells become ``NaN``.
+
+    *unit* (``"L"`` or ``"Cr"``) is the unit of the column.  A plain number is
+    kept exactly as NSE shows it; a value whose suffix differs from *unit*
+    is converted (``"2 Cr"`` in an ``"L"`` column -> 200).  With
+    ``unit=None`` any suffix is simply dropped.
+    """
+    if pd.api.types.is_numeric_dtype(series):
+        return series
+    parts = series.astype("string").str.extract(_NUM_UNIT_RE)
+    num = pd.to_numeric(parts[0].str.replace(",", "", regex=False), errors="coerce")
+    if unit is None:
+        return num
+    target = _UNIT_MULT[unit.upper()]
+    suffix = parts[1].str.upper()
+    mult = suffix.map(_UNIT_MULT)                     # unknown suffix -> NaN
+    mult = mult.where(suffix != "", target)           # plain number: keep as shown
+    return num * mult / target
+
+
+def _fillna_safe(df: pd.DataFrame, value) -> pd.DataFrame:
+    """``fillna`` that never forces an incompatible dtype (pandas 3 warns/raises)."""
+    na_cols = df.columns[df.isna().any()]
+    if not len(na_cols):
+        return df
+    df = df.copy()
+    for c in na_cols:
+        col = df[c]
+        numeric_ok = pd.api.types.is_numeric_dtype(col) and isinstance(value, (int, float))
+        df[c] = col.fillna(value) if numeric_ok else col.astype(object).fillna(value)
+    return df
+
+
 def _clean(df: pd.DataFrame) -> pd.DataFrame:
     """Replace all *NA*, *NaN*, and infinite values with ``None``."""
     return df.replace([pd.NA, np.nan, float("inf"), float("-inf")], None)
@@ -351,43 +392,26 @@ def _clean(df: pd.DataFrame) -> pd.DataFrame:
 
 def _csv_from_bytes(raw: bytes) -> pd.DataFrame:
     """
-    Parse a CSV from raw bytes into a clean ``DataFrame``.
+    Parse CSV bytes into a clean ``DataFrame``.
 
-    Strips the UTF-8 BOM if present, trims whitespace and quotes from
-    column names, and coerces comma-separated numeric strings.
-
-    Parameters
-    ----------
-    raw : bytes
-        Raw CSV bytes, optionally BOM-prefixed.
-
-    Returns
-    -------
-    pd.DataFrame
-        Parsed data with numeric columns already cast to ``float``/``int``.
+    Strips a UTF-8 BOM, trims column names, and converts comma-separated
+    numbers (``"1,234.50"``).  Numbers are parsed by the C engine
+    (``thousands=","``); only columns that stay text are post-processed.
     """
     if raw.startswith(b"\xef\xbb\xbf"):
         raw = raw[3:]
-
     try:
-        content = raw.decode("utf-8")
+        df = pd.read_csv(BytesIO(raw), thousands=",", encoding="utf-8")
     except UnicodeDecodeError:
-        content = raw.decode("latin-1", errors="ignore")
-
-    df = pd.read_csv(StringIO(content))
+        df = pd.read_csv(BytesIO(raw), thousands=",", encoding="latin-1")
     df.columns = [c.strip().replace('"', "") for c in df.columns]
 
-    for col in df.select_dtypes(include="object").columns:
+    for col in df.select_dtypes(include=["object", "string"]).columns:
         cleaned = df[col].str.replace(",", "", regex=False).str.strip()
         numeric = pd.to_numeric(cleaned, errors="coerce")
-        # Only replace if at least one value parsed — keep original strings otherwise.
-        # Cache the mask to avoid computing notna() twice.
         mask = numeric.notna()
-        if mask.any():
-            df[col] = numeric.where(mask, df[col])
-        else:
-            df[col] = cleaned
-
+        # keep original strings for non-numeric cells; if nothing parsed, keep the trimmed text
+        df[col] = numeric.where(mask, df[col]) if mask.any() else cleaned
     return df
 
 
@@ -569,7 +593,7 @@ def _unpack_args(
 
 def _clean_str(df: pd.DataFrame) -> pd.DataFrame:
     """Replace ``inf`` values with ``""`` and fill ``NaN`` with ``""``."""
-    return df.fillna("").replace({float("inf"): "", float("-inf"): ""})
+    return _fillna_safe(df.replace([float("inf"), float("-inf")], np.nan), "")
 
 
 def _normalise_numeric_cols(df: pd.DataFrame) -> pd.DataFrame:
@@ -590,7 +614,7 @@ def _normalise_numeric_cols(df: pd.DataFrame) -> pd.DataFrame:
     pd.DataFrame
         Modified in-place copy with normalised columns.
     """
-    for col in df.select_dtypes(include="object").columns:
+    for col in df.select_dtypes(include=["object", "string"]).columns:
         cleaned = (
             df[col]
             .str.replace(",", "", regex=False)
@@ -680,11 +704,6 @@ def _fmt_trade_date(trade_date: str, fmt: str = "%d%m%Y") -> str:
 
 # ── Main Class ────────────────────────────────────────────────────────────────
 
-# Process-level in-memory cookie cache — shared across all Nse instances.
-# Avoids redundant disk reads when multiple Nse() objects are created in the
-# same process (e.g. scripts that instantiate Nse() in a loop).
-# Structure: {"ts": float, "cookies": dict[str, str]}
-_PROCESS_COOKIE_CACHE: dict = {}
 
 
 class Nse:
@@ -727,7 +746,7 @@ class Nse:
     }
 
     _COOKIE_CACHE = os.path.join(os.path.expanduser("~"), ".nsekit_session_cache.json")
-    _COOKIE_TTL   = 3600  # 1 hour
+    _COOKIE_TTL   = 600   # 10 min
 
     # ── Construction ────────────────────────────────────────────────────────
 
@@ -738,24 +757,7 @@ class Nse:
         retry_delay:  float | None = None,
         cookie_cache: bool  | None = None,
     ):
-        """
-        Initialise the HTTP session and warm up NSE cookies.
-
-        Parameters
-        ----------
-        max_rps : float, optional
-            Limit requests per second for this instance. Defaults to
-            ``NseConfig.max_rps``.
-        retries : int, optional
-            Number of retries for this instance. Defaults to
-            ``NseConfig.retries``.
-        retry_delay : float, optional
-            Base delay between retries for this instance. Defaults to
-            ``NseConfig.retry_delay``.
-        cookie_cache : bool, optional
-            Enable/Disable on-disk cookie caching for this instance.
-            Defaults to ``NseConfig.cookie_cache``.
-        """
+        """Create a client.  Any argument left ``None`` falls back to ``NseConfig``."""
         if max_rps is not None and max_rps <= 0:
             raise ValueError("max_rps must be positive")
         if retries is not None and retries < 0:
@@ -768,224 +770,105 @@ class Nse:
         self.retry_delay  = retry_delay  if retry_delay  is not None else NseConfig.retry_delay
         self.cookie_cache = cookie_cache if cookie_cache is not None else NseConfig.cookie_cache
 
+        # One fixed browser identity for the whole session: a changing UA with
+        # reused cookies is a bot signal.
+        self.headers = dict(_HEADERS)
         self.session = self._make_session()
-        self._init_session()
+        self.session.headers.update(self.headers)
+        self._ensure_cookies()
 
-    def rotate_user_agent(self) -> None:
-        """Randomly rotate the ``User-Agent`` header to reduce rate-limiting."""
-        self.headers["User-Agent"] = random.choice(_USER_AGENTS)
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+        return False
+
+    def close(self) -> None:
+        """Close the HTTP session (optional)."""
+        try:
+            self.session.close()
+        except Exception:
+            pass
 
     def show_config(self) -> None:
-        """
-        Print the active configuration for this ``Nse`` instance, noting
-        whether each value comes from the global ``NseConfig`` defaults or
-        an instance-level override.
-
-        Example
-        -------
-        >>> nse = Nse()
-        >>> nse.show_config()
-        """
-        print("\nCurrent NSE Configuration")
-        print("-" * 40)
-        for field in ("max_rps", "retries", "retry_delay", "cookie_cache"):
-            inst_val   = getattr(self, field)
-            global_val = getattr(NseConfig, field)
-            source     = "GLOBAL" if inst_val == global_val else "INSTANCE"
-            print(f"{field:<12} : {inst_val!s:<6} [{source}]")
+        """Print the active configuration (GLOBAL default vs INSTANCE override)."""
+        print("\nCurrent NSE Configuration\n" + "-" * 40)
+        for f in ("max_rps", "retries", "retry_delay", "cookie_cache"):
+            v = getattr(self, f)
+            print(f"{f:<12} : {v!s:<6} [{'GLOBAL' if v == getattr(NseConfig, f) else 'INSTANCE'}]")
 
     def __repr__(self) -> str:
-        return (
-            f"Nse(max_rps={self.max_rps}, retries={self.retries}, "
-            f"retry_delay={self.retry_delay}, cookie_cache={self.cookie_cache})"
-        )
+        return (f"Nse(max_rps={self.max_rps}, retries={self.retries}, "
+                f"retry_delay={self.retry_delay}, cookie_cache={self.cookie_cache})")
 
     @staticmethod
     def clear_cookie_cache() -> int:
-        """
-        Delete the on-disk cookie cache so the next ``Nse()`` instantiation
-        performs a full warm-up.
-        """
-        deleted = 0
-        for path in (Nse._COOKIE_CACHE, Nse._COOKIE_CACHE + ".tmp"):
-            try:
-                if os.path.exists(path):
-                    os.remove(path)
-                    deleted += 1
-            except OSError:
-                pass
+        """Delete the on-disk cookie cache; the next ``Nse()`` re-warms."""
+        _ARCHIVE_CACHE.clear()
+        try:
+            os.remove(Nse._COOKIE_CACHE)
+            print("🧹 Cookie cache cleared")
+            return 1
+        except OSError:
+            print("ℹ️  No cookie cache file found")
+            return 0
 
-        _PROCESS_COOKIE_CACHE.clear()   # also invalidate the in-memory cache
-
-        if deleted:
-            print(f"🧹 Cookie cache cleared — {deleted} file(s) deleted")
-        else:
-            print("ℹ️  No cookie cache files found")
-
-        return deleted
-
-    # ── Rate Limiting ───────────────────────────────────────────────────────
+    # ── Rate limiting ───────────────────────────────────────────────────────
 
     def _throttle(self) -> None:
-        """
-        Block the calling thread just long enough to stay within the
-        shared process-wide rate budget using a token-bucket algorithm.
+        """Space requests at least ``1/max_rps`` s apart (shared by all instances)."""
+        gap = 1.0 / self.max_rps
+        with NseConfig._lock:
+            now = time.monotonic()
+            start = max(now, NseConfig._next_slot)
+            NseConfig._next_slot = start + gap
+        if start > now:
+            time.sleep(start - now)          # sleep outside the lock
 
-        How it works
-        ------------
-        A shared bucket (``NseConfig._tokens``) holds up to ``max_rps``
-        tokens.  Each call consumes one token.  Tokens refill continuously
-        at ``max_rps`` per second based on elapsed wall time.
-
-        The global lock is held **only** for the arithmetic — not during
-        the sleep — so threads are never serialised for the full
-        inter-request interval.  Multiple ``Nse`` instances respect the
-        same budget because they all modify ``NseConfig._tokens``.
-        """
-        cap = self.max_rps          # bucket capacity = max burst
-        while True:
-            with NseConfig._lock:
-                now     = time.monotonic()
-                elapsed = now - NseConfig._last_refill
-                # Refill tokens proportional to time passed, capped at capacity.
-                # Also clamp the existing balance to cap so that a lower max_rps
-                # set after initialisation takes effect on the very next call.
-                NseConfig._tokens      = min(cap, NseConfig._tokens + elapsed * cap)
-                NseConfig._last_refill = now
-                if NseConfig._tokens >= 1.0:
-                    NseConfig._tokens -= 1.0
-                    return          # token acquired — proceed immediately
-                # Calculate how long until the next token arrives
-                wait = (1.0 - NseConfig._tokens) / cap
-            # Sleep outside the lock so other threads can refill/acquire concurrently
-            time.sleep(wait)
-
-    # ── Session Bootstrap & Cookie Management ───────────────────────────────
+    # ── Session & cookies ───────────────────────────────────────────────────
 
     @staticmethod
     def _make_session():
-        """
-        Return an HTTP session.  Uses ``curl_cffi`` (Chrome impersonation) when
-        installed, otherwise plain ``requests``.  NSE's CDN fingerprints the
-        TLS handshake, so plain ``requests`` is often 403'd from cloud IPs
-        (Google Colab, AWS ...) while a real-Chrome fingerprint gets through.
-        """
+        """``curl_cffi`` (Chrome TLS fingerprint) if installed, else ``requests``."""
         if _cffi_requests is not None:
             try:
                 return _cffi_requests.Session(impersonate="chrome")
             except Exception as exc:
-                logger.debug("NseKit: curl_cffi session failed (%s); using requests", exc)
+                logger.debug("NseKit: curl_cffi unavailable (%s); using requests", exc)
         return requests.Session()
 
-    def _page_headers(self) -> dict:
-        """Navigation-style headers for warm-up page GETs (HTML, not XHR)."""
-        h = dict(self.headers)
-        h.update({
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-            "Upgrade-Insecure-Requests": "1",
-            "Sec-Fetch-Dest": "document",
-            "Sec-Fetch-Mode": "navigate",
-            "Sec-Fetch-Site": "none",
-            "Sec-Fetch-User": "?1",
-        })
-        h.pop("X-Requested-With", None)
-        h.pop("Origin", None)
-        return h
-
-    def _api_headers(self) -> dict:
-        """XHR-style headers for data GETs."""
-        h = dict(self.headers)
-        h.update({"Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Site": "same-origin"})
-        return h
-
-    def _init_session(self) -> None:
-        """
-        Build request headers and warm up NSE session cookies.
-
-        Reads ``NseConfig.cookie_cache`` at call time — changing the flag
-        between two ``Nse()`` instantiations takes effect immediately.
-        When ``True``, a fresh on-disk cache skips the warm-up GETs.
-        """
-        self.headers = {
-            "User-Agent":       random.choice(_USER_AGENTS),
-            "Accept":           "application/json, text/javascript, */*; q=0.01",
-            "Accept-Language":  "en-US,en;q=0.9",
-            "Referer":          "https://www.nseindia.in/",
-            "X-Requested-With": "XMLHttpRequest",
-            "Connection":       "keep-alive",
-            "Origin":           "https://www.nseindia.in",
-        }
+    def _ensure_cookies(self) -> None:
+        """Make sure the session holds usable cookies (disk cache, else warm-up)."""
+        if self.session.cookies:
+            return
         if self.cookie_cache and self._load_cookies():
-            return   # fresh cached cookies loaded — skip warm-up
+            return
         self._warm_up()
 
     def _load_cookies(self) -> bool:
-        """
-        Try to restore session cookies from the process-level in-memory cache
-        first, then fall back to the on-disk JSON cache.
-
-        Returns ``True`` when a fresh, non-expired cookie set was found and
-        loaded into ``self.session``.  Returns ``False`` on any cache miss,
-        expiry, or read error — the caller should then call :meth:`_warm_up`.
-
-        Two-level lookup:
-        1. ``_PROCESS_COOKIE_CACHE`` — shared dict in this process. Zero I/O.
-           Populated whenever the on-disk cache is successfully read.
-        2. On-disk JSON file — read only when the in-memory cache is cold or
-           stale. Uses a plain JSON file (no DBM overhead, no file locking).
-        """
-        now = time.time()
-
-        # ── Level 1: in-memory ────────────────────────────────────────
-        mem = _PROCESS_COOKIE_CACHE
-        if mem and now - mem.get("ts", 0.0) < self._COOKIE_TTL:
-            for k, v in mem.get("cookies", {}).items():
-                self.session.cookies.set(k, v)
-            logger.debug("NseKit: session cookies loaded from memory cache")
-            return True
-
-        # ── Level 2: on-disk JSON ─────────────────────────────────────
         try:
             with open(self._COOKIE_CACHE, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
-            if now - data.get("ts", 0.0) < self._COOKIE_TTL:
-                cookies = data.get("cookies", {})
-                for k, v in cookies.items():
-                    self.session.cookies.set(k, v)
-                # Populate in-memory cache for subsequent Nse() instances
-                _PROCESS_COOKIE_CACHE.clear()
-                _PROCESS_COOKIE_CACHE.update(data)
-                logger.debug("NseKit: session cookies loaded from disk cache")
-                return True
+            if time.time() - data.get("ts", 0.0) > self._COOKIE_TTL:
+                return False
+            for k, v in data.get("cookies", {}).items():
+                self.session.cookies.set(k, v)
+            return bool(self.session.cookies)
         except Exception:
-            pass   # missing, corrupt, or expired — fall through to warm-up
-        return False
+            return False                      # missing / corrupt / expired
 
     def _save_cookies(self) -> None:
-        """
-        Persist the current session cookies to the on-disk JSON cache.
-
-        Does nothing when ``cookie_cache`` is ``False``.  Writes atomically
-        via a temp file + ``os.replace`` so a crash mid-write never leaves a
-        corrupt cache.  Failures are logged at DEBUG level and never propagate.
-        """
         if not self.cookie_cache:
-            logger.debug("NseKit: cookie cache disabled — skipping save")
             return
         cookies = dict(self.session.cookies)
         if not cookies:
-            logger.debug("NseKit: no cookies to save — skipping cache write")
             return
-        tmp = self._COOKIE_CACHE + ".tmp"
+        tmp = f"{self._COOKIE_CACHE}.{os.getpid()}.tmp"
         try:
-            payload = {"ts": time.time(), "cookies": cookies}
             with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(payload, fh)
-            os.replace(tmp, self._COOKIE_CACHE)
-            # Mirror to in-memory cache so the next Nse() in this process skips disk
-            _PROCESS_COOKIE_CACHE.clear()
-            _PROCESS_COOKIE_CACHE.update(payload)
-            logger.debug("NseKit: %d cookie(s) saved to cache", len(cookies))
+                json.dump({"ts": time.time(), "cookies": cookies}, fh)
+            os.replace(tmp, self._COOKIE_CACHE)       # atomic
         except Exception as exc:
             logger.debug("NseKit: cookie cache write failed: %s", exc)
             try:
@@ -993,107 +876,62 @@ class Nse:
             except OSError:
                 pass
 
-    def _warm_up(self) -> None:
-        """
-        Perform the two NSE warm-up GETs that establish a valid session.
-
-        Each request runs in its own ``try/except`` so that a timeout on the
-        second URL does not prevent the first URL's cookies from being saved.
-        After both attempts (successful or not) :meth:`_save_cookies` is
-        called unconditionally.
-        """
-        blocked = False
-        for url in (
-            "https://www.nseindia.in",
-            "https://www.nseindia.in/market-data/live-equity-market",
-        ):
-            try:
-                self._throttle()
-                r = self.session.get(url, headers=self._page_headers(), timeout=10)
-                if r.status_code == 403:
-                    blocked = True
-            except Exception as exc:
-                logger.debug("NseKit: warm-up GET failed (%s): %s", url, exc)
-        time.sleep(0.5)
-        if blocked:
+    def _warm_up(self) -> bool:
+        """One GET of the option-chain page sets every cookie the APIs need."""
+        try:
+            self._throttle()
+            r = self.session.get(_WARM_URL, timeout=10)
+        except Exception as exc:
+            logger.debug("NseKit: warm-up failed: %s", exc)
+            return False
+        if r.status_code == 403:
             self._warn_blocked()
-            return   # do not cache cookies from a blocked session
+            return False
         self._save_cookies()
+        return True
 
-    def _warn_blocked(self) -> None:
+    def _refresh_cookies(self) -> None:
+        """Throw away stale cookies (memory + disk) and warm up again."""
+        try:
+            self.session.cookies.clear()
+        except Exception:
+            pass
+        try:
+            os.remove(self._COOKIE_CACHE)
+        except OSError:
+            pass
+        self._warm_up()
+
+    @staticmethod
+    def _warn_blocked() -> None:
         if getattr(Nse, "_block_warned", False):
             return
         Nse._block_warned = True
-        msg = ("NSE returned 403 during warm-up. "
-               "Run `pip install -U curl_cffi` (Chrome TLS impersonation) and restart.")
-        if _cffi_requests is not None:
-            msg = ("NSE returned 403 even with Chrome impersonation - this network/IP "
-                   "(e.g. Google Colab / cloud datacenter) is blocked by NSE. "
-                   "Use a residential connection, VPN or proxy (Nse.session.proxies).")
-        logger.warning("[NseKit] %s", msg)
+        logger.warning(
+            "[NseKit] NSE returned 403. %s",
+            "This IP (cloud/datacenter?) is blocked - use a residential connection, "
+            "VPN or proxy (Nse.session.proxies)." if _cffi_requests is not None
+            else "Run `pip install -U curl_cffi` (Chrome TLS impersonation) and retry.",
+        )
 
-    # ── Logging & Retry ─────────────────────────────────────────────────────
+    # ── Retry & HTTP transport ──────────────────────────────────────────────
 
     @staticmethod
     def _log_error(tag: str, exc: Exception) -> None:
-        """
-        Forward a standardised one-line error message to the ``NseKit``
-        logger at WARNING level.
-
-        Using ``logger.warning`` (rather than ``print``) lets callers
-        control visibility via standard ``logging`` configuration and
-        prevents unwanted console noise in library usage.
-
-        Parameters
-        ----------
-        tag : str
-            Short label identifying the calling method (e.g. ``"_get_json"``).
-        exc : Exception
-            The caught exception.
-        """
         logger.warning("[NseKit.%s] %s: %s", tag, type(exc).__name__, exc)
 
     def _retry(self, fn, retries: int | None = None, delay: float | None = None):
-        """
-        Call *fn()* up to ``1 + retries`` times with exponential back-off.
-
-        When *retries* or *delay* are ``None`` (the default) the values are
-        read from ``NseConfig.retries`` and ``NseConfig.retry_delay``
-        respectively — so changing those fields at the module level affects
-        every subsequent HTTP call without touching any method signature.
-
-        Parameters
-        ----------
-        fn : callable
-            A zero-argument callable that may raise an exception.
-        retries : int or None, optional
-            Override ``NseConfig.retries`` for this call only.
-        delay : float or None, optional
-            Override ``NseConfig.retry_delay`` for this call only.
-
-        Returns
-        -------
-        object
-            Return value of ``fn()`` on the first successful call.
-
-        Raises
-        ------
-        Exception
-            Re-raises the last exception if all attempts are exhausted.
-        """
-        n   = self.retries     if retries is None else retries
-        d   = self.retry_delay if delay   is None else delay
-        last_exc: Exception | None = None
+        """Call ``fn()`` up to ``1 + retries`` times with jittered exponential back-off."""
+        n = self.retries     if retries is None else retries
+        d = self.retry_delay if delay   is None else delay
         for attempt in range(n + 1):
             try:
                 return fn()
             except Exception as exc:
-                last_exc = exc
-                if attempt < n:
-                    time.sleep(d * (2 ** attempt))
-        raise last_exc
-
-    # ── Core HTTP Transport ─────────────────────────────────────────────────
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                if attempt >= n or status in (400, 404) or isinstance(exc, _NoData):
+                    raise
+                time.sleep(d * (2 ** attempt) * random.uniform(0.8, 1.2))
 
     def _warm_and_fetch(
         self,
@@ -1102,133 +940,67 @@ class Nse:
         params:      dict | None = None,
         timeout:     int = 10,
         api_timeout: int | None = None,
-    ) -> requests.Response:
+    ):
         """
-        Single warm-up GET → session API GET, returning the ``Response``.
+        GET *api_url* with valid cookies and *ref_url* as Referer.
 
-        Centralises three cross-cutting concerns for all HTTP callers:
-
-        1. ``rotate_user_agent()`` — randomises UA on every call.
-        2. Throttle + warm-up GET on *ref_url* (establishes cookies in
-           ``self.session`` automatically via the ``requests.Session`` jar).
-        3. Throttle + data GET on *api_url* — session already carries the
-           cookies; no manual ``cookies=`` kwarg needed.
-
-        The caller is responsible for error handling / retry wrapping.
-        Raises ``requests.HTTPError`` on non-2xx responses.
-
-        Parameters
-        ----------
-        ref_url : str
-            Page used to establish session cookies.
-        api_url : str
-            Actual data endpoint.
-        timeout : int, optional
-            Timeout for the warm-up GET. Default is ``10``.
-        api_timeout : int or None, optional
-            Timeout for the data GET; falls back to *timeout* when ``None``.
-
-        Returns
-        -------
-        requests.Response
-            The response from *api_url*.
+        On 401/403 the cookies are refreshed and the call is repeated once.
+        429 honours ``Retry-After``.  Raises on any other non-2xx status.
         """
-        if api_timeout is None:
-            api_timeout = timeout
-        self.rotate_user_agent()   # centralised here; callers no longer need to call it
-        # Only fire the warm-up GET when the session jar is empty — if cookies
-        # were loaded from cache we can skip straight to the data request.
-        if not self.session.cookies:
+        self._ensure_cookies()
+        hdr = {"Referer": ref_url}
+        tmo = api_timeout or timeout
+        for attempt in (0, 1):
             self._throttle()
-            try:
-                self.session.get(ref_url, headers=self._page_headers(), timeout=timeout)
-            except Exception as exc:   # warm-up is best-effort; the API call decides
-                logger.debug("NseKit: warm-up failed (%s): %s", ref_url, exc)
-        self._throttle()
-        hdr = dict(self._api_headers(), Referer=ref_url)
-        resp = self.session.get(
-            api_url, params=params, headers=hdr, timeout=api_timeout,
-        )
+            resp = self.session.get(api_url, params=params, headers=hdr, timeout=tmo)
+            if resp.status_code in (401, 403) and attempt == 0:
+                self._refresh_cookies()
+                continue
+            break
         if resp.status_code == 403:
-            # stale/blocked cookies: drop them so the next retry re-warms
-            try:
-                self.session.cookies.clear()
-            except Exception:
-                pass
             self._warn_blocked()
+        elif resp.status_code == 429:
+            try:
+                time.sleep(min(float(resp.headers.get("Retry-After", 5)), 30.0))
+            except ValueError:
+                time.sleep(5.0)
         resp.raise_for_status()
         return resp
 
     def _get_json(self, ref_url: str, api_url: str, timeout: int = 10) -> dict | None:
-        """
-        Warm-up cookies from *ref_url*, then fetch *api_url* as JSON.
-
-        Parameters
-        ----------
-        ref_url : str
-            Page used to obtain session cookies (warm-up GET).
-        api_url : str
-            Actual JSON API endpoint to query.
-        timeout : int, optional
-            Per-request timeout in seconds. Default is ``10``.
-
-        Returns
-        -------
-        dict or None
-            Parsed JSON payload, or ``None`` on persistent failure after
-            2 retries.
-        """
+        """GET *api_url* as JSON (with retries); ``None`` on failure."""
         try:
-            return self._retry(
-                lambda: self._warm_and_fetch(ref_url, api_url, timeout=timeout).json()
-            )
+            return self._retry(lambda: self._warm_and_fetch(ref_url, api_url, timeout=timeout).json())
         except Exception as exc:
             self._log_error("_get_json", exc)
             return None
 
     def _get_archive(self, url: str) -> bytes | None:
-        """
-        Direct GET for a static archive file — no session cookies needed.
+        """GET a static archive file; ``None`` on failure (404 is not retried)."""
+        hit = _ARCHIVE_CACHE.get(url)
+        if hit and time.monotonic() - hit[0] < _ARCHIVE_TTL:
+            return hit[1]
 
-        Parameters
-        ----------
-        url : str
-            Fully-qualified URL of the file to download.
-
-        Returns
-        -------
-        bytes or None
-            Raw response bytes, or ``None`` after 2 failed attempts.
-        """
         def _call() -> bytes:
-            self.rotate_user_agent()
             self._throttle()
-            resp = self.session.get(url, headers=self.headers, timeout=10)
+            resp = self.session.get(url, timeout=15)
             resp.raise_for_status()
             return resp.content
-
         try:
-            return self._retry(_call)
+            content = self._retry(_call)
         except Exception as exc:
             self._log_error("_get_archive", exc)
             return None
+        if len(content) <= _ARCHIVE_MAX_BYTES:
+            if len(_ARCHIVE_CACHE) >= _ARCHIVE_MAX_ITEMS:
+                _ARCHIVE_CACHE.pop(next(iter(_ARCHIVE_CACHE)), None)     # drop oldest
+            _ARCHIVE_CACHE[url] = (time.monotonic(), content)
+        return content
 
     def _get_csv_archive(self, url: str, **kwargs) -> pd.DataFrame | None:
-        """
-        Fetch a static CSV archive and parse it into a ``DataFrame``.
-
-        Parameters
-        ----------
-        url : str
-            Fully-qualified URL of the CSV file.
-
-        Returns
-        -------
-        pd.DataFrame or None
-            Parsed data, or ``None`` on download/parse failure.
-        """
+        """Fetch a static CSV archive into a DataFrame; ``None`` on failure."""
         raw = self._get_archive(url)
-        if raw is None:  # Bug 2 fix: b"" (empty file) is valid; only None signals error
+        if raw is None:
             return None
         try:
             return pd.read_csv(BytesIO(raw), **kwargs)
@@ -1236,203 +1008,73 @@ class Nse:
             self._log_error("_get_csv_archive", exc)
             return None
 
-    def _get_csv_session(
-        self,
-        ref_url: str,
-        api_url: str,
-        retries: int = 3,
-    ) -> pd.DataFrame | None:
-        """
-        Fetch a session-authenticated CSV with BOM stripping and retry logic.
-
-        Warm-up cookies are obtained from *ref_url*; the actual CSV is
-        requested from *api_url*.  Automatically sorts by the ``Date`` column
-        if present.
-
-        Uses :meth:`_warm_and_fetch` for the HTTP call and :meth:`_retry`
-        for exponential back-off — replacing the previous hand-rolled
-        ``for attempt in range(retries)`` loop.
-
-        Parameters
-        ----------
-        ref_url : str
-            Page used to obtain session cookies.
-        api_url : str
-            CSV endpoint URL.
-        retries : int, optional
-            Maximum download attempts. Default is ``3``.
-
-        Returns
-        -------
-        pd.DataFrame or None
-            Sorted and cleaned data, or ``None`` on failure.
-        """
+    def _get_csv_session(self, ref_url: str, api_url: str, retries: int = 3) -> pd.DataFrame | None:
+        """Fetch a cookie-protected CSV; sorted newest-first when it has a ``Date`` column."""
         def _call() -> pd.DataFrame:
             resp = self._warm_and_fetch(ref_url, api_url, timeout=10, api_timeout=15)
             if "text/html" in resp.headers.get("Content-Type", ""):
                 raise ValueError("Received HTML instead of CSV — session may have expired")
             df = _csv_from_bytes(resp.content)
-            if df.empty or len(df.columns) < 2:
-                raise ValueError("CSV response was empty or malformed")
+            if len(df.columns) < 2:
+                raise ValueError("CSV response was malformed")
+            if df.empty:
+                raise _NoData("no rows for this query")
             if "Date" in df.columns:
                 df = _sort_dedup_dates(df, "Date", fmt="%d-%b-%Y", ascending=False)
             return _clean_str(df)
-
         try:
             return self._retry(_call, retries=retries - 1)
+        except _NoData:
+            return None                      # header-only CSV: valid "no data"
         except Exception as exc:
             self._log_error("_get_csv_session", exc)
             return None
 
     def _get_chunked(
         self,
-        ref_url:  str,
-        api_tpl:  str,
+        ref_url:   str,
+        api_tpl:   str,
         from_date: str,
         to_date:   str,
-        chunk:    int = 89,
-        retries:  int = 3,
+        chunk:     int = 89,
+        retries:   int = 3,
     ) -> list:
         """
-        Fetch data in sliding 89-day windows and collect all records.
+        Fetch a long date range in *chunk*-day windows (NSE caps each request).
 
-        *api_tpl* must be a format string accepting two positional
-        ``str.format`` arguments: ``{0}`` (start) and ``{1}`` (end) both
-        as ``DD-MM-YYYY`` strings.
-
-        Uses :meth:`_warm_and_fetch` for the initial warm-up (which stores
-        cookies in ``self.session`` automatically) and for mid-loop cookie
-        refreshes on failed chunks.  The ``requests.Session`` jar is relied
-        upon for all subsequent GETs — no manual ``cookies=`` kwarg needed.
-        Respects the ``Retry-After`` header on HTTP 429 responses.
-
-        Parameters
-        ----------
-        ref_url : str
-            Page for cookie warm-up.
-        api_tpl : str
-            URL template with ``{}`` placeholders for start and end dates.
-        from_date : str
-            Overall range start in ``DD-MM-YYYY``.
-        to_date : str
-            Overall range end in ``DD-MM-YYYY``.
-        chunk : int, optional
-            Window size in days. Default is ``89``.
-        retries : int, optional
-            Attempts per chunk. Default is ``3``.
-
-        Returns
-        -------
-        list
-            Collected raw record dicts; empty list on session failure.
+        *api_tpl* takes ``{0}`` = start and ``{1}`` = end as ``DD-MM-YYYY``.
+        A chunk that still fails after its retries is skipped (and logged).
         """
-        # ── Initial warm-up: establishes cookies in self.session ─────
-        try:
-            self._warm_and_fetch(ref_url, ref_url, timeout=10)
-        except Exception as exc:
-            self._log_error("_get_chunked.session", exc)
-            return []
-
-        start    = datetime.strptime(from_date, "%d-%m-%Y")
-        end      = datetime.strptime(to_date,   "%d-%m-%Y")
-        all_data = []
-
+        start = datetime.strptime(from_date, "%d-%m-%Y")
+        end   = datetime.strptime(to_date,   "%d-%m-%Y")
+        out: list = []
         while start <= end:
             chunk_end = min(start + timedelta(days=chunk), end)
-            url       = api_tpl.format(
-                start.strftime("%d-%m-%Y"),
-                chunk_end.strftime("%d-%m-%Y"),
-            )
-            fetched = False
-
-            for att in range(1, retries + 1):
-                try:
-                    self._throttle()
-                    resp = self.session.get(
-                        url, headers=self.headers, timeout=15 + att * 5,
-                    )
-                    if resp.status_code == 200:
-                        data = resp.json()
-                        if "data" in data and isinstance(data["data"], list):
-                            all_data.extend(data["data"])
-                        fetched = True
-                        break
-                    elif resp.status_code == 429:
-                        # Retry-After may be an integer or float string; parse via
-                        # float() first so "1.5" does not raise ValueError.
-                        retry_after = int(float(resp.headers.get("Retry-After", random.uniform(8, 12))))
-                        time.sleep(retry_after)
-                    else:
-                        time.sleep(random.uniform(2, 4))
-                except Exception as exc:
-                    logger.debug("_get_chunked chunk attempt %d: %s", att, exc)
-                    time.sleep(random.uniform(3, 6))
-
-            if not fetched:
-                # ── Cookie refresh ────────────────────────────────────
-                try:
-                    self._warm_and_fetch(ref_url, ref_url, timeout=10)
-                except Exception as exc:
-                    logger.debug("_get_chunked cookie refresh failed: %s", exc)
-                    time.sleep(random.uniform(5, 10))
-
-            time.sleep(random.uniform(1.5, 3.5))
+            url = api_tpl.format(start.strftime("%d-%m-%Y"), chunk_end.strftime("%d-%m-%Y"))
+            try:
+                js = self._retry(
+                    lambda u=url: self._warm_and_fetch(ref_url, u, timeout=15).json(),
+                    retries=retries - 1,
+                )
+                if isinstance(js, dict) and isinstance(js.get("data"), list):
+                    out.extend(js["data"])
+            except Exception as exc:
+                self._log_error("_get_chunked", exc)
             start = chunk_end + timedelta(days=1)
+        return out
 
-        return all_data
-
-    def _live_ref_fetch(
-        self,
-        ref_url:     str,
-        api_url:     str,
-        timeout:     int = 10,
-        api_timeout: int | None = None,
-    ) -> requests.Response | None:
-        """
-        Warm-up cookies from *ref_url* then fetch *api_url* via the session.
-
-        Returns the ``Response`` on success, or ``None`` on any exception.
-        Used by live-data methods that need a simple one-shot warm-up but
-        do not require the full retry logic of :meth:`_get_json`.
-
-        Delegates the actual HTTP work to :meth:`_warm_and_fetch`.
-
-        Parameters
-        ----------
-        ref_url : str
-            Page used to obtain session cookies.
-        api_url : str
-            Actual data endpoint to query.
-        timeout : int, optional
-            Timeout for the warm-up GET. Default is ``10``.
-        api_timeout : int or None, optional
-            Timeout for the data GET. Defaults to *timeout* when ``None``.
-        """
+    def _live_ref_fetch(self, ref_url: str, api_url: str, timeout: int = 10,
+                        api_timeout: int | None = None):
+        """One-shot fetch (no retries); returns the ``Response`` or ``None``."""
         try:
             return self._warm_and_fetch(ref_url, api_url, timeout=timeout, api_timeout=api_timeout)
         except Exception as exc:
             self._log_error("_live_ref_fetch", exc)
             return None
 
-    def _chart_fetch(
-        self,
-        api_url: str,
-        home:    str = "https://www.nseindia.in/option-chain",
-    ) -> dict | None:
-        """
-        Warm-up cookies from *home*, then fetch the chart *api_url* as JSON.
-
-        Retries up to 2 times via :meth:`_retry`.  Delegates HTTP work to
-        :meth:`_warm_and_fetch`, removing the previously duplicated
-        warm-up + session GET block.
-        """
-        try:
-            return self._retry(
-                lambda: self._warm_and_fetch(home, api_url, timeout=10).json()
-            )
-        except Exception as exc:
-            self._log_error("_chart_fetch", exc)
-            return None
+    def _chart_fetch(self, api_url: str, home: str = "https://www.nseindia.in/option-chain") -> dict | None:
+        """Fetch a chart endpoint as JSON (with retries); ``None`` on failure."""
+        return self._get_json(home, api_url)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1482,13 +1124,17 @@ class Nse:
         buf = BytesIO(content)
         sig = buf.read(8)
         buf.seek(0)
-        if sig.startswith(b"\xD0\xCF\x11\xE0"):
-            engine = "xlrd"
-        elif sig.startswith(b"\x50\x4B\x03\x04"):
-            engine = "openpyxl"
-        else:
-            return None
-        return pd.read_excel(buf, engine=engine, dtype=str)
+        if sig.startswith(b"\xD0\xCF\x11\xE0"):              # legacy .xls
+            try:
+                import python_calamine  # noqa: F401  (pandas >= 3 recommended engine)
+                return pd.read_excel(buf, engine="calamine", dtype=str)
+            except ImportError:
+                with warnings.catch_warnings():
+                    warnings.filterwarnings("ignore", message=".*xlrd.*")
+                    return pd.read_excel(buf, engine="xlrd", dtype=str)
+        if sig.startswith(b"\x50\x4B\x03\x04"):             # .xlsx
+            return pd.read_excel(buf, engine="openpyxl", dtype=str)
+        return None
 
     # ── Domain-Agnostic Shared Logic ────────────────────────────────────────
 
@@ -1867,7 +1513,6 @@ class Nse:
         elif not to_year:
             to_year = from_year + 1
 
-        self.rotate_user_agent()
         ref_url = "https://www.nseindia.in/report-detail/monthly-settlement-statistics"
 
         try:
@@ -1897,10 +1542,10 @@ class Nse:
             df = pd.DataFrame(all_data).rename(columns=rename_map)
             if "Month" in df.columns:
                 df["_sort"] = pd.to_datetime(df["Month"], format="%b-%Y", errors="coerce")
-                df.sort_values(["FinancialYear", "_sort"], inplace=True)
-                df.reset_index(drop=True, inplace=True)
+                df = df.sort_values(["FinancialYear", "_sort"])
+                df = df.reset_index(drop=True)
                 df["Month"] = df["_sort"].dt.strftime("%b-%Y")
-                df.drop(columns=["_sort"], inplace=True)
+                df = df.drop(columns=["_sort"])
             return df
 
         except Exception as exc:
@@ -1919,7 +1564,6 @@ class Nse:
             "Emerge": "SME", "Securities in F&O": "FO",
             "Others": "OTHERS", "All": "ALL",
         }
-        self.rotate_user_agent()
         ref_url = "https://www.nseindia.in/market-data/pre-open-market-cm-and-emerge-market"
 
         def _call():
@@ -2066,6 +1710,7 @@ class Nse:
                 timeout=15,
             )
             resp.raise_for_status()
+            from bs4 import BeautifulSoup
             soup  = BeautifulSoup(resp.text, "html.parser")
             table = soup.find("table", {"id": "sample_1"})
             return self._parse_sebi_table(table)
@@ -2120,9 +1765,9 @@ class Nse:
         if df.empty:
             return df
         df["Date"] = pd.to_datetime(df["Date"], errors="coerce")
-        df.sort_values("Date", ascending=False, inplace=True)
-        df.drop_duplicates(subset=["Date", "Title"], keep="first", inplace=True)
-        df.reset_index(drop=True, inplace=True)
+        df = df.sort_values("Date", ascending=False)
+        df = df.drop_duplicates(subset=["Date", "Title"], keep="first")
+        df = df.reset_index(drop=True)
         df["Date"] = df["Date"].dt.strftime("%d-%b-%Y")
         return df
 
@@ -2431,7 +2076,6 @@ class Nse:
         >>> nse.nse_live_hist_circulars("18-07-2025", "18-10-2025")
         >>> nse.nse_live_hist_circulars(filter="NSE Listing")
         """
-        self.rotate_user_agent()
         fd    = from_date_str or (datetime.now() - timedelta(days=1)).strftime("%d-%m-%Y")
         td    = to_date_str   or datetime.now().strftime("%d-%m-%Y")
         empty = pd.DataFrame(columns=["Date", "Circulars No", "Category", "Department",
@@ -2496,7 +2140,6 @@ class Nse:
         >>> nse.nse_live_hist_press_releases("18-07-2025", "18-10-2025")
         >>> nse.nse_live_hist_press_releases("01-10-2025", "04-10-2025", "NSE Listing")
         """
-        self.rotate_user_agent()
         fd    = from_date_str or (datetime.now() - timedelta(days=1)).strftime("%d-%m-%Y")
         td    = to_date_str   or datetime.now().strftime("%d-%m-%Y")
         cols  = ["DATE", "DEPARTMENT", "SUBJECT", "ATTACHMENT URL", "LAST UPDATED"]
@@ -2520,6 +2163,7 @@ class Nse:
                 c    = item["content"]
                 subj = c.get("body", "")
                 if "<" in subj and ">" in subj:
+                    from bs4 import BeautifulSoup, MarkupResemblesLocatorWarning
                     with warnings.catch_warnings():
                         warnings.filterwarnings("ignore", category=MarkupResemblesLocatorWarning)
                         subj = BeautifulSoup(subj, "html.parser").get_text(separator=" ").strip()
@@ -2572,7 +2216,7 @@ class Nse:
         rates = data.get("data", {}).get("currencySpotRates", [])
         if not rates:
             return None
-        return pd.DataFrame(rates)[["currency", "unit", "value", "prevDayValue"]].fillna(0)
+        return _fillna_safe(pd.DataFrame(rates)[["currency", "unit", "value", "prevDayValue"]], 0)
 
     def nse_eod_top10_nifty50(self, trade_date: str) -> pd.DataFrame | None:
         """
@@ -2771,7 +2415,7 @@ class Nse:
             "status", "issueSize", "issuePrice", "noOfSharesOffered",
             "noOfsharesBid", "noOfTime",
         ]
-        return _clean(_keep_cols(df, cols).fillna(0)) if not df.empty else None
+        return _clean(_fillna_safe(_keep_cols(df, cols), 0)) if not df.empty else None
 
     def ipo_preopen(self) -> pd.DataFrame | None:
         """Fetch pre-open session data for IPOs listed today.
@@ -2815,7 +2459,7 @@ class Nse:
             })
             rows.append(row)
 
-        df = pd.DataFrame(rows).fillna(0)
+        df = _fillna_safe(pd.DataFrame(rows), 0)
         return df if not df.empty else None
 
     def ipo_tracker_summary(self, category_filter: str | None = None) -> pd.DataFrame | None:
@@ -3008,7 +2652,6 @@ class Nse:
         >>> nse.pre_market_derivatives_info("Stock Futures")
         """
         xref = {"Index Futures": "FUTIDX", "Stock Futures": "FUTSTK"}
-        self.rotate_user_agent()
 
         def _call():
             resp = self._warm_and_fetch(
@@ -3124,13 +2767,11 @@ class Nse:
             "atoBuyQuantity", "atoSellQuantity",
             "lastUpdateTime",
         ]
-        rows = [{c: i.get(c) for c in cols} for i in items]
-        df = pd.DataFrame(rows, columns=cols)
-        if not df.empty:
-            df = df.sort_values("perChange", ascending=False)
-            df = df.set_index("symbol", drop=False)
-
-        return df
+        if not items:
+            return None                      # outside the CAS window / symbol not reporting
+        df = pd.DataFrame([{c: i.get(c) for c in cols} for i in items], columns=cols)
+        df = df.sort_values("perChange", ascending=False)
+        return df.set_index("symbol", drop=False)
 
 
 
@@ -3166,7 +2807,7 @@ class Nse:
             "oneWeekAgoVal", "oneMonthAgoVal", "oneYearAgoVal",
         ]
         df = _keep_cols(df, cols)
-        return _clean(df.fillna(0))
+        return _clean(_fillna_safe(df, 0))
 
 
     def index_live_indices_stocks_data(
@@ -3267,6 +2908,56 @@ class Nse:
 
         return df
 
+    def index_live_heatmap(self, index: str = "NIFTY 50") -> pd.DataFrame | None:
+        """
+        Return the live heat-map data for an index, with VWAP distance columns.
+
+        Parameters
+        ----------
+        index : str, optional
+            ``"NIFTY 50"`` (default), ``"NIFTY 100"``, ``"NIFTY 500"``,
+            ``"NIFTY TOTAL MKT"`` or any other index name.
+
+        Returns
+        -------
+        pd.DataFrame or None
+            Columns: symbol, series, lastPrice, change, pchange, tradedVolume,
+            tradedValue, VWAP, high, low, plus (price - VWAP) and
+            ((price - VWAP) / VWAP * 100) for LTP, High and Low.
+            ``tradedValue`` is left exactly as NSE sends it (₹).
+
+        Examples
+        --------
+        >>> nse.index_live_heatmap()
+        >>> nse.index_live_heatmap("NIFTY 500")
+        """
+        enc = index.upper().replace("&", "%26").replace(" ", "%20")
+        df = self._json_data_df(
+            "https://www.nseindia.in/option-chain",
+            f"https://www.nseindia.in/api/NextApi/apiClient/indexTrackerApi"
+            f"?functionName=getIndicesHeatMap&&index={enc}",
+        )
+        if df is None or df.empty:
+            return None
+
+        cols = ["symbol", "series", "lastPrice", "change", "pchange",
+                "tradedVolume", "tradedValue", "VWAP", "high", "low"]
+        df = _keep_cols(df, cols).copy()
+
+        for c in ("lastPrice", "high", "low", "VWAP"):
+            if c in df.columns:
+                df[c] = pd.to_numeric(df[c], errors="coerce")
+
+        if "VWAP" in df.columns:
+            vwap = df["VWAP"].where(df["VWAP"] > 0)          # avoid divide-by-zero
+            for label, col in (("LTP", "lastPrice"), ("High", "high"), ("Low", "low")):
+                if col in df.columns:
+                    diff = df[col] - df["VWAP"]
+                    df[f"VWAP vs {label}"]              = diff.round(2)
+                    df[f"VWAP distance % from {label}"] = (diff / vwap * 100).round(2)
+
+        return _clean(df.reset_index(drop=True))
+
 
     def index_live_nifty_50_returns(self) -> pd.DataFrame | None:
         """Return the periodic returns of the Nifty 50 index (1W to 5Y).
@@ -3293,7 +2984,7 @@ class Nse:
             "six_month_chng_per", "one_year_chng_per", "two_year_chng_per",
             "three_year_chng_per", "five_year_chng_per",
         ]
-        return _clean(_keep_cols(df, cols).fillna(0))
+        return _clean(_fillna_safe(_keep_cols(df, cols), 0))
 
     def index_live_contribution(
         self,
@@ -3352,7 +3043,7 @@ class Nse:
 
         cols = ["icSymbol", "icSecurity", "lastTradedPrice", "changePer",
                 "isPositive", "rnNegative", "changePoints"]
-        return _clean(_keep_cols(df, cols).fillna(0))
+        return _clean(_fillna_safe(_keep_cols(df, cols), 0))
 
 
     # ════════════════════════════════════════════════════════════════════════
@@ -3495,10 +3186,10 @@ class Nse:
             if col in df.columns:
                 df[col] = pd.to_numeric(df[col], errors="coerce")
 
-        df.replace([np.inf, -np.inf], None, inplace=True)
+        df = df.replace([np.inf, -np.inf], None)
         if "P/E" in df.columns:
-            df.dropna(subset=["P/E"], inplace=True)
-            df.ffill(inplace=True)
+            df = df.dropna(subset=["P/E"])
+            df = df.ffill()
         return df
 
     def india_vix_historical_data(
@@ -3856,123 +3547,121 @@ class Nse:
         }])
 
     def cm_live_stocks_traded(
-        self,
-        series:      str | None   = None,
-        mkt_cap_gte: float | None = None,
-        mkt_cap_lte: float | None = None,
-    ) -> pd.DataFrame | None:
-        """
-        Return live stocks-traded data from NSE with optional filtering.
+            self,
+            series:      str | None   = None,
+            mkt_cap_gte: float | None = None,
+            mkt_cap_lte: float | None = None,
+        ) -> pd.DataFrame | None:
+            """
+            Return live stocks-traded data from NSE with optional filtering.
+    
+            Fetches ``https://www.nseindia.in/api/live-analysis-stocksTraded``
+            and returns a clean DataFrame.  All three filter parameters can be
+            combined freely.
+    
+            Parameters
+            ----------
+            series : str, optional
+                Trading series to keep (case-insensitive).  Common values:
+                ``"EQ"`` (normal equity), ``"BE"`` (trade-for-trade), ``"BZ"``,
+                ``"SM"``, ``"ST"``, etc.  Pass ``None`` (default) to include all
+                series.
+            mkt_cap_gte : float, optional
+                Lower bound for Market Cap in **₹ Crores** (inclusive ≥).
+                Rows with ``Mkt Cap (₹ Cr.) < mkt_cap_gte`` are dropped.
+            mkt_cap_lte : float, optional
+                Upper bound for Market Cap in **₹ Crores** (inclusive ≤).
+                Rows with ``Mkt Cap (₹ Cr.) > mkt_cap_lte`` are dropped.
+    
+            Returns
+            -------
+            pd.DataFrame or None
+                Columns:
+    
+                * ``Symbol``          — ticker symbol
+                * ``Series``          — trading series (EQ, BE, …)
+                * ``Last Price (₹)``  — last traded price
+                * ``Change (₹)``      — absolute change from previous close
+                * ``% Change``        — percentage change
+                * ``Volume (Lakhs)``  — total traded volume in Lakhs
+                * ``Value (₹ Cr.)``   — total traded value in ₹ Crores
+                * ``Mkt Cap (₹ Cr.)`` — total market capitalisation in ₹ Crores
+    
+                Returns ``None`` if the API call fails or no rows survive the
+                applied filters.
+    
+            Examples
+            --------
+            >>> nse = NseKit.Nse()
+    
+            All stocks (no filter):
+            >>> nse.cm_live_stocks_traded()
+    
+            EQ series only:
+            >>> nse.cm_live_stocks_traded("EQ")
+            >>> nse.cm_live_stocks_traded(series="EQ")
+    
+            Market cap ≥ ₹1000 Cr:
+            >>> nse.cm_live_stocks_traded(mkt_cap_gte=1000)
+    
+            Market cap ≤ ₹500 Cr:
+            >>> nse.cm_live_stocks_traded(mkt_cap_lte=500)
+    
+            Combined — EQ series AND Mkt Cap ≥ ₹1000 Cr:
+            >>> nse.cm_live_stocks_traded("EQ", mkt_cap_gte=1000)
+    
+            Combined — EQ series AND Mkt Cap between ₹500 Cr and ₹5000 Cr:
+            >>> nse.cm_live_stocks_traded("EQ", mkt_cap_gte=500, mkt_cap_lte=5000)
+            """
+            # ── 1. Fetch ──────────────────────────────────────────────────────────
+            raw = self._get_json(
+                "https://www.nseindia.in/market-data/live-equity-market",
+                "https://www.nseindia.in/api/live-analysis-stocksTraded",
+            )
+            if not raw or "total" not in raw or "data" not in raw["total"]:
+                return None
+    
+            records = raw["total"]["data"]
+            if not records:
+                return None
+    
+            df = pd.DataFrame(records)
+    
+            # ── 2. Column selection & rename ──────────────────────────────────────
+            # Display values are kept exactly as NSE sends them
+            # ("183.26 L", "2,875.23 Cr") - no conversion. Only the market-cap
+            # filter uses a temporary numeric copy (in ₹ Cr.), dropped afterwards.
+            col_map = {
+                "symbol":            "Symbol",
+                "series":            "Series",
+                "lastPrice":         "Last Price (₹)",
+                "change":            "Change (₹)",
+                "pchange":           "% Change",
+                "totalTradedVolume": "Volume (Lakhs)",
+                "totalTradedValue":  "Value (₹ Cr.)",
+                "totalMarketCap":    "Mkt Cap (₹ Cr.)",
+            }
+            keep = [c for c in col_map if c in df.columns]
+            df = df[keep].rename(columns={c: col_map[c] for c in keep})
 
-        Fetches ``https://www.nseindia.in/api/live-analysis-stocksTraded``
-        and returns a clean DataFrame.  All three filter parameters can be
-        combined freely.
+            # ── 3. Filters ────────────────────────────────────────────────────────
+            if series is not None:
+                s = series.strip().upper()
+                if "Series" in df.columns:
+                    df = df[df["Series"].str.upper() == s]
+    
+            mkt_col = "Mkt Cap (₹ Cr.)"
+            if (mkt_cap_gte is not None or mkt_cap_lte is not None) and mkt_col in df.columns:
+                mcap = _to_num(df[mkt_col], "Cr")          # temporary numeric copy, ₹ Cr.
+                mask = mcap.notna()
+                if mkt_cap_gte is not None:
+                    mask &= mcap >= mkt_cap_gte
+                if mkt_cap_lte is not None:
+                    mask &= mcap <= mkt_cap_lte
+                df = df[mask]
 
-        Parameters
-        ----------
-        series : str, optional
-            Trading series to keep (case-insensitive).  Common values:
-            ``"EQ"`` (normal equity), ``"BE"`` (trade-for-trade), ``"BZ"``,
-            ``"SM"``, ``"ST"``, etc.  Pass ``None`` (default) to include all
-            series.
-        mkt_cap_gte : float, optional
-            Lower bound for Market Cap in **₹ Crores** (inclusive ≥).
-            Rows with ``Mkt Cap (₹ Cr.) < mkt_cap_gte`` are dropped.
-        mkt_cap_lte : float, optional
-            Upper bound for Market Cap in **₹ Crores** (inclusive ≤).
-            Rows with ``Mkt Cap (₹ Cr.) > mkt_cap_lte`` are dropped.
-
-        Returns
-        -------
-        pd.DataFrame or None
-            Columns:
-
-            * ``Symbol``          — ticker symbol
-            * ``Series``          — trading series (EQ, BE, …)
-            * ``Last Price (₹)``  — last traded price
-            * ``Change (₹)``      — absolute change from previous close
-            * ``% Change``        — percentage change
-            * ``Volume (Lakhs)``  — total traded volume in Lakhs
-            * ``Value (₹ Cr.)``   — total traded value in ₹ Crores
-            * ``Mkt Cap (₹ Cr.)`` — total market capitalisation in ₹ Crores
-
-            Returns ``None`` if the API call fails or no rows survive the
-            applied filters.
-
-        Examples
-        --------
-        >>> nse = NseKit.Nse()
-
-        All stocks (no filter):
-        >>> nse.cm_live_stocks_traded()
-
-        EQ series only:
-        >>> nse.cm_live_stocks_traded("EQ")
-        >>> nse.cm_live_stocks_traded(series="EQ")
-
-        Market cap ≥ ₹1000 Cr:
-        >>> nse.cm_live_stocks_traded(mkt_cap_gte=1000)
-
-        Market cap ≤ ₹500 Cr:
-        >>> nse.cm_live_stocks_traded(mkt_cap_lte=500)
-
-        Combined — EQ series AND Mkt Cap ≥ ₹1000 Cr:
-        >>> nse.cm_live_stocks_traded("EQ", mkt_cap_gte=1000)
-
-        Combined — EQ series AND Mkt Cap between ₹500 Cr and ₹5000 Cr:
-        >>> nse.cm_live_stocks_traded("EQ", mkt_cap_gte=500, mkt_cap_lte=5000)
-        """
-        # ── 1. Fetch ──────────────────────────────────────────────────────────
-        raw = self._get_json(
-            "https://www.nseindia.in/market-data/live-equity-market",
-            "https://www.nseindia.in/api/live-analysis-stocksTraded",
-        )
-        if not raw or "total" not in raw or "data" not in raw["total"]:
-            return None
-
-        records = raw["total"]["data"]
-        if not records:
-            return None
-
-        df = pd.DataFrame(records)
-
-        # ── 2. Column selection & rename ──────────────────────────────────────
-        # NSE already supplies all columns in the correct display units —
-        # no conversion needed; just rename and round for clean output.
-        col_map = {
-            "symbol":            "Symbol",
-            "series":            "Series",
-            "lastPrice":         "Last Price (₹)",
-            "change":            "Change (₹)",
-            "pchange":           "% Change",
-            "totalTradedVolume": "Volume (Lakhs)",
-            "totalTradedValue":  "Value (₹ Cr.)",
-            "totalMarketCap":    "Mkt Cap (₹ Cr.)",
-        }
-        keep = [c for c in col_map if c in df.columns]
-        df = df[keep].rename(columns={c: col_map[c] for c in keep})
-
-        # Round numeric columns to 2 decimal places for clean display
-        for col in ("Last Price (₹)", "Change (₹)", "% Change",
-                    "Volume (Lakhs)", "Value (₹ Cr.)", "Mkt Cap (₹ Cr.)"):
-            if col in df.columns:
-                df[col] = df[col].round(2)
-
-        # ── 3. Filters ────────────────────────────────────────────────────────
-        if series is not None:
-            s = series.strip().upper()
-            if "Series" in df.columns:
-                df = df[df["Series"].str.upper() == s]
-
-        mkt_col = "Mkt Cap (₹ Cr.)"
-        if mkt_cap_gte is not None and mkt_col in df.columns:
-            df = df[df[mkt_col] >= mkt_cap_gte]
-
-        if mkt_cap_lte is not None and mkt_col in df.columns:
-            df = df[df[mkt_col] <= mkt_cap_lte]
-
-        df = df.reset_index(drop=True)
-        return df if not df.empty else None
+            df = df.reset_index(drop=True)
+            return df if not df.empty else None
 
     def cm_live_price_band_hitters(
         self,
@@ -4117,11 +3806,13 @@ class Nse:
         df = df[keep].rename(columns={c: col_map[c] for c in keep})
 
         # Round numeric columns for clean display
+        _units = {"Volume (Lakhs)": "L", "Turnover (₹ Cr.)": "Cr"}
         for col in ("LTP (₹)", "Change (₹)", "% Change", "High Price",
-                    "Low Price", "52W High", "52W Low",
+                    "Low Price", "52W High", "52W Low", "Price Band (%)",
                     "Volume (Lakhs)", "Turnover (₹ Cr.)"):
             if col in df.columns:
-                df[col] = pd.to_numeric(df[col], errors="coerce").round(2)
+                unit = _units.get(col)
+                df[col] = _to_num(df[col], unit).round(2)
 
         # ── 5. Filters ────────────────────────────────────────────────────────
         if series is not None:
@@ -4161,7 +3852,6 @@ class Nse:
         >>> nse.cm_live_equity_info("RELIANCE")
         """
         symbol = symbol.replace(" ", "%20").replace("&", "%26")
-        self.rotate_user_agent()
         ref_url = f"https://www.nseindia.in/get-quotes/equity?symbol={symbol}"
         api_url = (
             f"https://www.nseindia.in/api/NextApi/apiClient/GetQuoteApi"
@@ -5065,8 +4755,8 @@ class Nse:
         # -----------------------------
         # Clean values
         # -----------------------------
-        df.replace({np.inf: None, -np.inf: None}, inplace=True)
-        df.fillna("", inplace=True)
+        df = df.replace({np.inf: None, -np.inf: None})
+        df = _fillna_safe(df, "")
 
         # -----------------------------
         # Flatten nested values
@@ -5119,8 +4809,8 @@ class Nse:
                 if mask.any():
                     df.loc[mask, "_sort"] = pd.to_datetime(df.loc[mask, "vrbroadcastDt"], format="%d-%b-%Y", errors="coerce")
 
-                df.sort_values("_sort", ascending=False, inplace=True)
-                df.drop(columns="_sort", inplace=True)
+                df = df.sort_values("_sort", ascending=False)
+                df = df.drop(columns="_sort")
 
             except Exception:
                 pass
@@ -5128,7 +4818,7 @@ class Nse:
         # -----------------------------
         # Final cleanup
         # -----------------------------
-        df.reset_index(drop=True, inplace=True)
+        df = df.reset_index(drop=True)
 
         return df
 
@@ -5225,7 +4915,6 @@ class Nse:
         >>> nse.cm_eod_fii_dii_activity()
         >>> nse.cm_eod_fii_dii_activity("Nse")
         """
-        self.rotate_user_agent()
         ep = {
             "Nse": "https://www.nseindia.in/api/fiidiiTradeNse",
             "All": "https://www.nseindia.in/api/fiidiiTradeReact",
@@ -5730,8 +5419,8 @@ class Nse:
         }
         df = pd.DataFrame(records)
         df = _keep_cols(df, col_map).rename(columns=col_map)
-        df.replace({np.inf: 0, -np.inf: 0}, inplace=True)
-        df.fillna(0, inplace=True)
+        df = df.replace({np.inf: 0, -np.inf: 0})
+        df = _fillna_safe(df, 0)
         df = _sort_dedup_dates(df, "Date", fmt="%d-%b-%Y", ascending=True)
         return df
 
@@ -5935,7 +5624,7 @@ class Nse:
             "ASM_SHARE_IN_TOTAL_TURNOVER":"Share in Total Turnover (%)",
             "ASM_DATE":                   "Month",
         })
-        return _clean(df.fillna(0))
+        return _clean(_fillna_safe(df, 0))
 
     def historical_advances_decline(
         self,
@@ -6147,7 +5836,6 @@ class Nse:
         >>> nse.fno_live_futures_data("NIFTY")
         """
         symbol = symbol.replace(" ", "%20").replace("&", "%26")
-        self.rotate_user_agent()
 
         def _call():
             resp = self._warm_and_fetch(
@@ -6222,7 +5910,7 @@ class Nse:
             if df.empty:
                 return None
 
-            df.rename(columns={
+            df = df.rename(columns={
                 "underlying":     "Symbol",
                 "identifier":     "Contract ID",
                 "instrumentType": "Instr Type",
@@ -6244,15 +5932,15 @@ class Nse:
                 "underlyingValue":"Underlying LTP",
                 "openInterest":   "OI (Cntr)",
                 "noOfTrades":     "Trades",
-            }, inplace=True)
+            })
 
             for col in ("Turnover (₹)", "Premium Turnover (₹)"):
                 if col in df.columns:
                     df[col] = (df[col] / 1e7).round(2)
-            df.rename(columns={
+            df = df.rename(columns={
                 "Turnover (₹)":         "Turnover (₹ Cr)",
                 "Premium Turnover (₹)": "Premium Turnover (₹ Cr)",
-            }, inplace=True)
+            })
 
             order = [
                 "Segment", "Symbol", "Expiry", "Option", "Strike", "Close",
@@ -6406,7 +6094,7 @@ class Nse:
             df = pd.DataFrame(resp.json()["data"])
             if df.empty:
                 return None
-            df.rename(columns={
+            df = df.rename(columns={
                 "symbol":       "Symbol",
                 "futVolume":    "Fut Vol (Cntr)",
                 "optVolume":    "Opt Vol (Cntr)",
@@ -6416,8 +6104,8 @@ class Nse:
                 "totTurnover":  "Total Val (₹ Lakhs)",
                 "latestOI":     "OI (Cntr)",
                 "underlying":   "Underlying",
-            }, inplace=True)
-            df.drop(columns=["optTurnover"], errors="ignore", inplace=True)
+            })
+            df = df.drop(columns=["optTurnover"], errors="ignore")
             order = [
                 "Symbol", "Fut Vol (Cntr)", "Opt Vol (Cntr)", "Total Vol (Cntr)",
                 "Fut Val (₹ Lakhs)", "Opt Val (₹ Lakhs)(Premium)", "Total Val (₹ Lakhs)",
@@ -6450,7 +6138,7 @@ class Nse:
             df = pd.DataFrame(resp.json()["data"])
             if df.empty:
                 return None
-            df.rename(columns={
+            df = df.rename(columns={
                 "symbol":     "Symbol",
                 "latestOI":   "Latest OI",
                 "prevOI":     "Prev OI",
@@ -6461,8 +6149,8 @@ class Nse:
                 "premValue":  "Opt Val (₹ Lakhs)(Premium)",
                 "total":      "Total Val (₹ Lakhs)",
                 "underlyingValue": "Price",
-            }, inplace=True)
-            df.drop(columns=["optValue"], errors="ignore", inplace=True)
+            })
+            df = df.drop(columns=["optValue"], errors="ignore")
             order = [
                 "Symbol", "Latest OI", "Prev OI", "chng in OI", "chng in OI %",
                 "Vol (Cntr)", "Fut Val (₹ Lakhs)", "Opt Val (₹ Lakhs)(Premium)",
@@ -6789,7 +6477,6 @@ class Nse:
         if isinstance(oi_mode, str) and oi_mode.strip().lower() not in ("full", "compact"):
             oi_mode = "full"
 
-        self.rotate_user_agent()
         base_url = "https://www.nseindia.in/api/NextApi/apiClient/GetQuoteApi"
 
         full_cols = [
@@ -7021,7 +6708,6 @@ class Nse:
             greek_mode = "compact"
         greek_mode = greek_mode.strip().lower()
 
-        self.rotate_user_agent()
         warm_url      = "https://www.nseindia.in/option-chain"
         greek_url     = "https://www.nseindia.in/api/NextApi/apiClient/OptionGreekApi"
         dropdown_url  = "https://www.nseindia.in/api/NextApi/apiClient/GetQuoteApi"
@@ -7223,7 +6909,6 @@ class Nse:
         >>> nse.fno_live_active_contracts("RELIANCE")
         >>> nse.fno_live_active_contracts("RELIANCE", expiry_date="27-Jan-2026")
         """
-        self.rotate_user_agent()
 
         def _call():
             resp = self._warm_and_fetch(
@@ -7349,13 +7034,13 @@ class Nse:
         >>> nse.fno_eod_bhav_copy("17-10-2025")
         """
         try:
-            self.rotate_user_agent()
             archive_url = (
                 "https://nsearchives.nseindia.in/content/fo/"
                 f"BhavCopy_NSE_FO_0_0_0_{_fmt_trade_date(trade_date, '%Y%m%d')}_F_0000.csv.zip"
             )
 
             # ---- 1. DIRECT ARCHIVE CALL (no warmup) ----
+            self._throttle()
             resp = self.session.get(archive_url, headers=self.headers, timeout=15)
 
             if resp.status_code == 200:
@@ -7364,6 +7049,7 @@ class Nse:
             else:
                 # ---- 2. FALLBACK WITH COOKIE ----
                 warm_url = "https://www.nseindia.in/market-data/live-equity-market"
+                self._throttle()
                 self.session.get(warm_url, headers=self.headers, timeout=5)
 
                 dt_label = datetime.strptime(
@@ -7379,6 +7065,7 @@ class Nse:
                     f"&date={dt_label}&type=equity&mode=single"
                 )
 
+                self._throttle()
                 resp2 = self.session.get(url2, headers=self.headers, timeout=15)
 
                 resp2.raise_for_status()
@@ -7598,7 +7285,7 @@ class Nse:
         if df is None:
             return None
 
-        df.dropna(how="all", inplace=True)
+        df = df.dropna(how="all")
         df.columns = df.iloc[0]
         df         = df[1:].reset_index(drop=True)
 
@@ -7892,12 +7579,13 @@ class Nse:
             df["FH_TIMESTAMP"] = pd.to_datetime(df["FH_TIMESTAMP"], errors="coerce")
         if expiry_date and "FH_EXPIRY_DT" in df.columns:
             df = df[df["FH_EXPIRY_DT"].str.upper() == expiry_date.upper()]
-        for col in df.select_dtypes(include=["datetime64[ns]", "datetime64[ns, UTC]"]).columns:
-            df[col] = df[col].dt.strftime("%d-%b-%Y")
-
-        return df.sort_values(
+        df = df.sort_values(
             [c for c in ("FH_TIMESTAMP", "FH_EXPIRY_DT") if c in df.columns]
         ).reset_index(drop=True)
+        # any datetime unit (pandas 3 defaults to us, not ns); format AFTER sorting
+        for col in df.select_dtypes(include=["datetime", "datetimetz"]).columns:
+            df[col] = df[col].dt.strftime("%d-%b-%Y")
+        return df
 
     def option_price_volume_data(self, *args, **kwargs) -> pd.DataFrame:
         """
@@ -8588,6 +8276,7 @@ class Nse:
             )
             if not raw:
                 return pd.DataFrame()
+            import feedparser
             feed    = feedparser.parse(raw.decode("utf-8", "ignore"))
             records = []
 

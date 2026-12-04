@@ -164,6 +164,10 @@ rich = Console()
 # print(get.index_live_indices_stocks_data("NIFTY IT", list_only=True))                     # Only Nifty 50 Symbols         (Raw)
 # print(get.index_live_indices_stocks_data("NIFTY IT", short=True, list_only=True))         # Only Nifty 50 Symbols         (Short)
 
+# # 🔹 Specific Index Heatmap (For Vwap use only (upto 50 Symbols))
+# print(get.index_live_heatmap("Nifty 50"))                                                 # Nifty 50 Stocks Vwap data
+# print(get.index_live_heatmap("NIFTY TOTAL MKT"))                                          # Nifty Total Market Top & Bottom Stocks
+
 # # 🔹 Nifty 50 Returns Summary
 # print(get.index_live_nifty_50_returns())                                                  # 1W–5Y Nifty Return %
 
