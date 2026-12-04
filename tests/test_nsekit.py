@@ -89,21 +89,21 @@ def _ago(n: int) -> str: return (datetime.now() - timedelta(days=n)).strftime("%
 # PEER_QUARTER — quarter string for peer_comparison test        ("Dec 2025", …)
 # ──────────────────────────────────────────────────────────────────────────────
 
-EOD_DATE        = "29-05-2026"   # DD-MM-YYYY  — most-recent trading day
+EOD_DATE        = "02-12-2026"   # DD-MM-YYYY  — most-recent trading day
 EOD_DATE2       = "29-05-26"     # DD-MM-YY    — same day, short form
 
-PREV_EOD_DATE   = "27-05-2026"   # DD-MM-YYYY  — pervious trading day
+PREV_EOD_DATE   = "01-12-2026"   # DD-MM-YYYY  — pervious trading day
 
-EXPIRY_DATE     = "30-06-2026"   # DD-MM-YYYY  — nearest F&O expiry
+EXPIRY_DATE     = "29-12-2026"   # DD-MM-YYYY  — nearest F&O expiry
 EXPIRY_OPT      = "PE25700"      # option chain suffix for fno_chart
 
-DATE_FROM       = "25-05-2026"   # DD-MM-YYYY  — start of a completed date range
-DATE_TO         = "29-05-2026"   # DD-MM-YYYY  — end   of that range
+DATE_FROM       = "01-12-2026"   # DD-MM-YYYY  — start of a completed date range
+DATE_TO         = "02-12-2026"   # DD-MM-YYYY  — end   of that range
 
 BIZ_MONTH       = "OCT"          # month for cm_dmy_biz_growth daily test
-BIZ_YEAR        = 2025            # year  for cm_dmy_biz_growth daily test
+BIZ_YEAR        = 2026            # year  for cm_dmy_biz_growth daily test
 
-PEER_QUARTER    = "Dec 2025"    # quarter for peer_comparison test
+PEER_QUARTER    = "Oct 2026"    # quarter for peer_comparison test
 
 
 # ══════════════════════════════════════════════════════════════════════════════
