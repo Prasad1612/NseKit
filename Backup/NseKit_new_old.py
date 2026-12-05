@@ -32,11 +32,6 @@ import pandas as pd
 import requests
 from bs4 import BeautifulSoup, MarkupResemblesLocatorWarning
 
-try:  # optional: Chrome TLS/HTTP2 impersonation (fixes 403 on Colab / cloud hosts)
-    from curl_cffi import requests as _cffi_requests
-except Exception:  # pragma: no cover
-    _cffi_requests = None
-
 logger = logging.getLogger(__name__)
 
 
@@ -768,7 +763,7 @@ class Nse:
         self.retry_delay  = retry_delay  if retry_delay  is not None else NseConfig.retry_delay
         self.cookie_cache = cookie_cache if cookie_cache is not None else NseConfig.cookie_cache
 
-        self.session = self._make_session()
+        self.session = requests.Session()
         self._init_session()
 
     def rotate_user_agent(self) -> None:
@@ -861,42 +856,6 @@ class Nse:
             time.sleep(wait)
 
     # ── Session Bootstrap & Cookie Management ───────────────────────────────
-
-    @staticmethod
-    def _make_session():
-        """
-        Return an HTTP session.  Uses ``curl_cffi`` (Chrome impersonation) when
-        installed, otherwise plain ``requests``.  NSE's CDN fingerprints the
-        TLS handshake, so plain ``requests`` is often 403'd from cloud IPs
-        (Google Colab, AWS ...) while a real-Chrome fingerprint gets through.
-        """
-        if _cffi_requests is not None:
-            try:
-                return _cffi_requests.Session(impersonate="chrome")
-            except Exception as exc:
-                logger.debug("NseKit: curl_cffi session failed (%s); using requests", exc)
-        return requests.Session()
-
-    def _page_headers(self) -> dict:
-        """Navigation-style headers for warm-up page GETs (HTML, not XHR)."""
-        h = dict(self.headers)
-        h.update({
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-            "Upgrade-Insecure-Requests": "1",
-            "Sec-Fetch-Dest": "document",
-            "Sec-Fetch-Mode": "navigate",
-            "Sec-Fetch-Site": "none",
-            "Sec-Fetch-User": "?1",
-        })
-        h.pop("X-Requested-With", None)
-        h.pop("Origin", None)
-        return h
-
-    def _api_headers(self) -> dict:
-        """XHR-style headers for data GETs."""
-        h = dict(self.headers)
-        h.update({"Sec-Fetch-Dest": "empty", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Site": "same-origin"})
-        return h
 
     def _init_session(self) -> None:
         """
@@ -1002,35 +961,17 @@ class Nse:
         After both attempts (successful or not) :meth:`_save_cookies` is
         called unconditionally.
         """
-        blocked = False
         for url in (
             "https://www.nseindia.in",
             "https://www.nseindia.in/market-data/live-equity-market",
         ):
             try:
                 self._throttle()
-                r = self.session.get(url, headers=self._page_headers(), timeout=10)
-                if r.status_code == 403:
-                    blocked = True
+                self.session.get(url, headers=self.headers, timeout=10)
             except Exception as exc:
                 logger.debug("NseKit: warm-up GET failed (%s): %s", url, exc)
         time.sleep(0.5)
-        if blocked:
-            self._warn_blocked()
-            return   # do not cache cookies from a blocked session
-        self._save_cookies()
-
-    def _warn_blocked(self) -> None:
-        if getattr(Nse, "_block_warned", False):
-            return
-        Nse._block_warned = True
-        msg = ("NSE returned 403 during warm-up. "
-               "Run `pip install -U curl_cffi` (Chrome TLS impersonation) and restart.")
-        if _cffi_requests is not None:
-            msg = ("NSE returned 403 even with Chrome impersonation - this network/IP "
-                   "(e.g. Google Colab / cloud datacenter) is blocked by NSE. "
-                   "Use a residential connection, VPN or proxy (Nse.session.proxies).")
-        logger.warning("[NseKit] %s", msg)
+        self._save_cookies()   # always attempt — save whatever cookies we got
 
     # ── Logging & Retry ─────────────────────────────────────────────────────
 
@@ -1140,22 +1081,12 @@ class Nse:
         # were loaded from cache we can skip straight to the data request.
         if not self.session.cookies:
             self._throttle()
-            try:
-                self.session.get(ref_url, headers=self._page_headers(), timeout=timeout)
-            except Exception as exc:   # warm-up is best-effort; the API call decides
-                logger.debug("NseKit: warm-up failed (%s): %s", ref_url, exc)
+            self.session.get(ref_url, headers=self.headers, timeout=timeout).raise_for_status()
         self._throttle()
-        hdr = dict(self._api_headers(), Referer=ref_url)
+        # Data GET — session already carries all accumulated cookies
         resp = self.session.get(
-            api_url, params=params, headers=hdr, timeout=api_timeout,
+            api_url, params=params, headers=self.headers, timeout=api_timeout,
         )
-        if resp.status_code == 403:
-            # stale/blocked cookies: drop them so the next retry re-warms
-            try:
-                self.session.cookies.clear()
-            except Exception:
-                pass
-            self._warn_blocked()
         resp.raise_for_status()
         return resp
 
